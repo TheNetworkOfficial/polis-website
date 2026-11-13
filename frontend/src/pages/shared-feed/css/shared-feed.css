@@ -4132,6 +4132,10 @@ a {
   gap: 6px;
 }
 
+.shared-candidate-directory-filter [data-candidate-directory-scope][hidden] {
+  display: none;
+}
+
 .shared-candidate-directory-filter__search span,
 .shared-candidate-directory-filter__district span,
 .shared-candidate-directory-filter__manual-tags span,
@@ -4144,7 +4148,8 @@ a {
 }
 
 .shared-candidate-directory-filter input[type="search"],
-.shared-candidate-directory-filter input[type="text"] {
+.shared-candidate-directory-filter input[type="text"],
+.shared-candidate-directory-filter select {
   width: 100%;
   min-height: 44px;
   padding: 0 13px;
@@ -4157,10 +4162,20 @@ a {
 }
 
 .shared-candidate-directory-filter input[type="search"]:focus,
-.shared-candidate-directory-filter input[type="text"]:focus {
+.shared-candidate-directory-filter input[type="text"]:focus,
+.shared-candidate-directory-filter select:focus {
   border-color: rgb(var(--polis-primary-rgb) / 0.36);
   box-shadow: 0 0 0 3px rgb(var(--polis-primary-rgb) / 0.08);
   outline: none;
+}
+
+.shared-candidate-directory-status strong {
+  color: var(--sf-cyan);
+}
+
+.shared-candidate-directory-status a {
+  color: inherit;
+  text-decoration: underline;
 }
 
 .shared-candidate-directory-filter__levels,

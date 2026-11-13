@@ -3,6 +3,7 @@ import "./css/shared-feed.css";
 import "./css/civic-neon.css";
 import "./css/policy-acceptance.css";
 import { createPolicyAcceptanceController } from "./scripts/policyAcceptance.js";
+import { contactStateOptions } from "./scripts/organizationContactPresentation.js";
 import "./css/texting-workspace.css";
 import "./css/coalition-workspace.css";
 import "./css/coalition-features.css";
@@ -5935,6 +5936,9 @@ const state = {
       list: {
         ...createPagedState(),
         filters: {},
+        coverage: null,
+        scopeUnavailable: false,
+        request: null,
         tagCatalog: createCandidateTagCatalogState(),
       },
       detail: {
@@ -12132,7 +12136,11 @@ function resolveCandidateFollowTarget(candidate = {}) {
     return { candidateId: "", officialId };
   }
   if (normalizeString(candidate.kind) === "raceCandidate") {
-    return { candidateId: "", officialId: "" };
+    return {
+      candidateId: "",
+      officialId: "",
+      entityId: resolveCandidateEntityId(candidate),
+    };
   }
   return {
     candidateId: normalizeString(candidate.candidateId),
@@ -12140,23 +12148,36 @@ function resolveCandidateFollowTarget(candidate = {}) {
   };
 }
 
-function candidateFollowPendingKey(candidateId = "", officialId = "") {
+function candidateFollowPendingKey(
+  candidateId = "",
+  officialId = "",
+  entityId = "",
+) {
   const normalizedOfficialId = normalizeString(officialId);
   const normalizedCandidateId = normalizeString(candidateId);
   return normalizedOfficialId
     ? `official:${normalizedOfficialId}`
-    : normalizedCandidateId
-      ? `candidate:${normalizedCandidateId}`
-      : "";
+    : normalizeString(entityId)
+      ? `auto-candidate:${normalizeString(entityId)}`
+      : normalizedCandidateId
+        ? `candidate:${normalizedCandidateId}`
+        : "";
 }
 
-function candidateFollowTargetMatches(item, candidateId = "", officialId = "") {
+function candidateFollowTargetMatches(
+  item,
+  candidateId = "",
+  officialId = "",
+  entityId = "",
+) {
   const normalizedCandidateId = normalizeString(candidateId);
   const normalizedOfficialId = normalizeString(officialId);
   const itemOfficialId = resolveCandidateOfficialId(item);
   return normalizedOfficialId
     ? itemOfficialId === normalizedOfficialId
-    : normalizeString(item?.candidateId) === normalizedCandidateId;
+    : normalizeString(entityId)
+      ? resolveCandidateEntityId(item) === normalizeString(entityId)
+      : normalizeString(item?.candidateId) === normalizedCandidateId;
 }
 
 function isCandidateFollowPending(candidate = {}) {
@@ -12164,6 +12185,7 @@ function isCandidateFollowPending(candidate = {}) {
   const key = candidateFollowPendingKey(
     followTarget.candidateId,
     followTarget.officialId,
+    followTarget.entityId,
   );
   return key ? candidateFollowPendingKeys.has(key) : false;
 }
@@ -13150,12 +13172,103 @@ function normalizeTagList(value) {
     .filter(Boolean);
 }
 
+function normalizeCandidateRaceCall(value) {
+  if (
+    typeof value?.sourceName !== "string" ||
+    !value.sourceName.trim() ||
+    typeof value.sourceUrl !== "string" ||
+    (value.calledAt != null &&
+      (typeof value.calledAt !== "string" ||
+        !/(?:Z|[+-]\d{2}:\d{2})$/iu.test(value.calledAt) ||
+        !Number.isFinite(Date.parse(value.calledAt))))
+  ) {
+    return null;
+  }
+  try {
+    const sourceUrl = new URL(value.sourceUrl);
+    if (
+      sourceUrl.protocol !== "https:" ||
+      sourceUrl.username ||
+      sourceUrl.password
+    ) {
+      return null;
+    }
+    return {
+      sourceName: value.sourceName.trim(),
+      sourceUrl: sourceUrl.href,
+      calledAt: value.calledAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function safeDirectorySourceUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password
+      ? url.href
+      : "";
+  } catch {
+    return "";
+  }
+}
+
+/** Check elapsed freshness even when a cached response said fresh. */
+function candidateDirectoryHealthLabel(health, now = Date.now()) {
+  if (!health) return "Verification date unavailable";
+  const checked = Date.parse(health.lastSuccessfulAt);
+  const seconds = health.staleAfterSeconds;
+  let status = health.status;
+  if (status === "fresh") {
+    status =
+      !Number.isFinite(checked) ||
+      checked > now ||
+      !Number.isFinite(seconds) ||
+      seconds <= 0
+        ? "unavailable"
+        : now - checked >= seconds * 1000
+          ? "delayed"
+          : "fresh";
+  }
+  const label =
+    {
+      fresh: "Source checked",
+      delayed: "Updates delayed",
+      paused: "Updates paused",
+    }[status] || "Verification unavailable";
+  return Number.isFinite(checked)
+    ? `${label} · Last verified ${formatCalendarDate(health.lastSuccessfulAt)}`
+    : label;
+}
+
 function normalizeCandidate(raw = {}) {
   const kind = normalizeCandidateKind(raw);
   const socials =
     raw.socials && typeof raw.socials === "object" ? raw.socials : {};
+  let directoryStatus = normalizeString(raw.directoryStatus).toLowerCase();
+  const raceCall =
+    directoryStatus === "race_called" && kind !== "official"
+      ? normalizeCandidateRaceCall(raw.raceCall)
+      : null;
+  if (directoryStatus === "race_called" && !raceCall) {
+    directoryStatus = kind === "official" ? "" : "results_pending";
+  }
   return {
     itemId: normalizeString(raw.id),
+    candidacyId: normalizeString(raw.candidacyId),
+    seatId: normalizeString(raw.seatId),
+    directoryStatus,
+    raceCall,
+    jurisdiction: normalizeString(raw.jurisdiction).toUpperCase(),
+    sourceAsOf: normalizeString(raw.sourceAsOf),
+    sourceUrl: safeDirectorySourceUrl(raw.sourceUrl),
+    sourceName: normalizeString(raw.sourceName || raw.authority),
+    sourceHealth:
+      raw.sourceHealth && typeof raw.sourceHealth === "object"
+        ? raw.sourceHealth
+        : null,
+    effectiveAt: normalizeString(raw.effectiveAt),
     kind,
     candidateId: normalizeString(raw.candidateId || raw.id || raw.userId) || "",
     userId: normalizeString(raw.userId || raw.ownerUserId || raw.candidateId),
@@ -13178,7 +13291,7 @@ function normalizeCandidate(raw = {}) {
     seat: normalizeString(raw.seat),
     districtType: normalizeString(raw.districtType),
     levelOfOffice: normalizeString(raw.levelOfOffice || raw.level),
-    state: normalizeString(raw.state),
+    state: normalizeString(raw.state || raw.jurisdiction),
     officeTitle: normalizeString(raw.officeTitle || raw.office),
     partyLabel: normalizeString(raw.partyLabel || raw.party),
     partyToken: normalizeElectionPartyToken(
@@ -13219,6 +13332,7 @@ function normalizeCandidate(raw = {}) {
 
 function normalizeOfficialProfile(raw = {}) {
   return {
+    ...normalizeCandidate({ ...raw, kind: "official" }),
     officialId: normalizeString(raw.officialId),
     displayName: normalizeString(raw.displayName || raw.name) || "Official",
     partyLabel: normalizeString(raw.partyLabel),
@@ -13242,6 +13356,7 @@ function normalizeOfficialProfile(raw = {}) {
 
 function normalizeAutoCandidateProfile(raw = {}) {
   return {
+    ...normalizeCandidate({ ...raw, kind: "raceCandidate" }),
     entityId: normalizeString(raw.entityId),
     displayName: normalizeString(raw.displayName || raw.name) || "Candidate",
     partyLabel: normalizeString(raw.partyLabel),
@@ -21416,16 +21531,60 @@ function candidateDirectoryEmptyMessage(feed) {
     : "No candidates match these filters.";
 }
 
+const CANDIDATE_DIRECTORY_JURISDICTIONS = [
+  ["US", "Nationwide"],
+  ...contactStateOptions
+    .filter(([code]) => code !== "UM")
+    .sort((left, right) => left[1].localeCompare(right[1])),
+];
+const candidateDirectoryJurisdictionLabels = new Map(
+  CANDIDATE_DIRECTORY_JURISDICTIONS,
+);
+const CANDIDATE_DIRECTORY_STATUS_LABELS = new Map([
+  ["active", "Running"],
+  ["results_pending", "Results pending"],
+  ["race_called", "Race called"],
+  ["official_elect", "Official-elect"],
+  ["advanced", "Advanced"],
+  ["lost", "Lost election"],
+  ["withdrawn", "Withdrawn"],
+  ["concluded", "Race concluded"],
+  ["serving", "Serving"],
+  ["vacant", "Vacant"],
+]);
+
+function candidateDirectorySupportsFederal(level) {
+  return !level || level === "federal";
+}
+
 function candidateDirectoryOptionsFromParams(
   params = readCurrentSearchParams(),
 ) {
   const hideRaw = normalizeString(
     params.get("hideAutoGenerated"),
   ).toLowerCase();
+  const feed = normalizeCandidateDirectoryFeed(
+    params.get("feed") || params.get("mode"),
+  );
+  const level = normalizeString(params.get("level")).toLowerCase();
+  const supportsFederal = candidateDirectorySupportsFederal(level);
+  const jurisdiction = normalizeString(
+    params.get("jurisdiction"),
+  ).toUpperCase();
   return {
-    feed: normalizeCandidateDirectoryFeed(
-      params.get("feed") || params.get("mode"),
-    ),
+    feed,
+    level,
+    supportsFederal,
+    jurisdiction:
+      supportsFederal && candidateDirectoryJurisdictionLabels.has(jurisdiction)
+        ? jurisdiction
+        : "US",
+    view:
+      supportsFederal &&
+      feed === "candidates" &&
+      params.get("view") === "history"
+        ? "history"
+        : "current",
     hideAutoGenerated: ["true", "1", "yes", "on"].includes(hideRaw),
   };
 }
@@ -21462,7 +21621,9 @@ function renderCandidateDirectoryFilters(list, feedMode, isOfficialsMode) {
   const catalog = list.tagCatalog || createCandidateTagCatalogState();
   const selectedTags = candidateDirectorySelectedTags(filters);
   const selectedTagSet = new Set(selectedTags);
-  const selectedLevel = normalizeString(filters.level).toLowerCase();
+  const selectedLevel = directoryOptions.level;
+  const scopeHidden = directoryOptions.supportsFederal ? "" : " hidden";
+  const scopeDisabled = disabledAttr(!directoryOptions.supportsFederal);
   const categories = Array.isArray(catalog.categories)
     ? catalog.categories
     : [];
@@ -21477,6 +21638,15 @@ function renderCandidateDirectoryFilters(list, feedMode, isOfficialsMode) {
       <span>Search by name</span>
       <input type="search" name="q" placeholder="${escapeHtml(isOfficialsMode ? "Search elected officials" : "Search candidates")}" value="${escapeHtml(filters.q || "")}" autocomplete="off" />
     </label>
+    <label class="shared-candidate-directory-filter__district" data-candidate-directory-scope${scopeHidden}>
+      <span>Jurisdiction</span>
+      <select name="jurisdiction"${scopeDisabled}>
+        ${CANDIDATE_DIRECTORY_JURISDICTIONS.map(
+          ([code, name]) =>
+            `<option value="${code}"${selectedAttr(directoryOptions.jurisdiction === code)}>${escapeHtml(name)}</option>`,
+        ).join("")}
+      </select>
+    </label>
     <div class="shared-candidate-directory-filter__levels" role="group" aria-label="Government level">
       ${CANDIDATE_DIRECTORY_LEVELS.map(
         (level) =>
@@ -21487,6 +21657,17 @@ function renderCandidateDirectoryFilters(list, feedMode, isOfficialsMode) {
       <span>District</span>
       <input type="text" name="district" placeholder="MT-01, Ward 4" value="${escapeHtml(filters.district || "")}" autocomplete="off" />
     </label>
+    ${
+      isOfficialsMode
+        ? ""
+        : `<label class="shared-candidate-directory-filter__district" data-candidate-directory-scope${scopeHidden}>
+      <span>Candidate view</span>
+      <select name="view"${scopeDisabled}>
+        <option value="current"${selectedAttr(directoryOptions.view === "current")}>Current races</option>
+        <option value="history"${selectedAttr(directoryOptions.view === "history")}>Candidate history</option>
+      </select>
+    </label>`
+    }
     <label class="shared-form__checkbox shared-candidate-directory-hide-auto">
       <input type="checkbox" name="hideAutoGenerated"${checkedAttr(directoryOptions.hideAutoGenerated)} />
       <span>Hide auto-generated accounts</span>
@@ -21538,16 +21719,14 @@ function renderCandidateDirectoryFilters(list, feedMode, isOfficialsMode) {
 
 function buildCandidateDirectoryRoute(overrides = {}) {
   const params = readCurrentSearchParams();
-  const hasOverride = (key) =>
-    Object.prototype.hasOwnProperty.call(overrides, key);
-  const feed = normalizeCandidateDirectoryFeed(
-    hasOverride("feed") ? overrides.feed : params.get("feed"),
-  );
-  const hideAutoGenerated = hasOverride("hideAutoGenerated")
-    ? overrides.hideAutoGenerated === true
-    : candidateDirectoryOptionsFromParams(params).hideAutoGenerated;
+  const options = candidateDirectoryOptionsFromParams(params);
+  const feed = normalizeCandidateDirectoryFeed(overrides.feed ?? options.feed);
+  const hideAutoGenerated =
+    overrides.hideAutoGenerated ?? options.hideAutoGenerated;
   return buildRouteWithQuery("/candidates", {
     feed,
+    jurisdiction: options.jurisdiction === "US" ? "" : options.jurisdiction,
+    view: feed === "candidates" && options.view === "history" ? "history" : "",
     q: params.get("q"),
     level: params.get("level"),
     district: params.get("district"),
@@ -21556,132 +21735,141 @@ function buildCandidateDirectoryRoute(overrides = {}) {
   });
 }
 
-async function loadCandidateList({ refresh = false } = {}) {
-  const list = state.pages.candidates.list;
-  if (list.loading || list.loadingMore) {
-    return;
+function candidateDirectoryQuery(params, options) {
+  const query = new URLSearchParams({
+    feed: options.feed,
+    limit: "24",
+  });
+  if (options.supportsFederal) {
+    query.set("directoryVersion", "2");
+    query.set("jurisdiction", options.jurisdiction);
+    query.set("view", options.view);
   }
-  const params = readCurrentSearchParams();
-  const directoryOptions = candidateDirectoryOptionsFromParams(params);
-  if (refresh) {
-    list.items = [];
-    list.nextCursor = null;
-    list.loaded = false;
+  if (options.level) query.set("level", options.level);
+  for (const key of ["q", "district", "tags"]) {
+    const value = params.get(key);
+    if (value) query.set(key, value);
   }
-  list.filters = {
-    ...Object.fromEntries(params.entries()),
-    feed: directoryOptions.feed,
-    hideAutoGenerated: directoryOptions.hideAutoGenerated,
-  };
-  list.loading = true;
-  list.error = "";
-  scheduleRender();
+  if (options.hideAutoGenerated) query.set("hideAutoGenerated", "true");
+  return query;
+}
 
-  try {
-    const query = new URLSearchParams({
-      limit: "24",
-      ...(params.get("q") ? { q: params.get("q") } : {}),
-      ...(params.get("level") ? { level: params.get("level") } : {}),
-      ...(params.get("district") ? { district: params.get("district") } : {}),
-      ...(params.get("tags") ? { tags: params.get("tags") } : {}),
-      feed: directoryOptions.feed,
-      ...(directoryOptions.hideAutoGenerated
-        ? { hideAutoGenerated: "true" }
-        : {}),
-    });
-    const payload = await fetchJson(`/api/candidates?${query.toString()}`, {
-      auth: true,
-    });
-    list.items = (payload.items || []).map(normalizeCandidate);
-    list.nextCursor =
-      normalizeString(payload.cursor || payload.nextCursor) || null;
-    list.loaded = true;
-  } catch (error) {
-    list.error =
-      normalizeString(error?.message) || "Candidates could not be loaded.";
-  } finally {
-    list.loading = false;
-    scheduleRender();
-  }
+function candidateDirectoryItemKey(item) {
+  return (
+    item.candidacyId ||
+    (item.directoryStatus === "vacant" ? item.seatId : "") ||
+    (item.directoryStatus ? item.itemId : "") ||
+    item.candidateId ||
+    item.officialId ||
+    item.entityId ||
+    item.username ||
+    item.displayName
+  );
 }
 
 /**
- * Appends the next candidate page while deduplicating repeated cursor results.
+ * A new directory query supersedes any in-flight page from the previous scope.
  */
-async function loadMoreCandidateList() {
+async function loadCandidateList({
+  refresh = false,
+  append = false,
+  background = false,
+} = {}) {
   const list = state.pages.candidates.list;
-  if (!list.nextCursor || list.loading || list.loadingMore) {
-    return;
-  }
-
   const params = readCurrentSearchParams();
-  const directoryOptions = candidateDirectoryOptionsFromParams(params);
-  const previousCursor = list.nextCursor;
-  list.filters = {
-    ...Object.fromEntries(params.entries()),
-    feed: directoryOptions.feed,
-    hideAutoGenerated: directoryOptions.hideAutoGenerated,
-  };
-  list.loadingMore = true;
+  const options = candidateDirectoryOptionsFromParams(params);
+  const query = candidateDirectoryQuery(params, options);
+  const request = { key: query.toString() };
+  const scopeChanged = list.request?.key !== request.key;
+  if (append && (!list.nextCursor || scopeChanged)) return;
+  if (!scopeChanged && (list.loading || list.loadingMore)) return;
+
+  if (!append && (scopeChanged || (refresh && !background))) {
+    Object.assign(list, createPagedState(), {
+      coverage: null,
+      scopeUnavailable: false,
+    });
+  }
+  const previousCursor = append ? list.nextCursor : null;
+  if (previousCursor) query.set("cursor", previousCursor);
+  list.request = request;
+  list.lastAttemptAt = Date.now();
+  list.filters = { ...Object.fromEntries(params.entries()), ...options };
+  list.loading = !append;
+  list.loadingMore = append;
   list.error = "";
   scheduleRender();
+  const isCurrent = () =>
+    state.pages.candidates.list === list && list.request === request;
 
   try {
-    const query = new URLSearchParams({
-      limit: "24",
-      cursor: previousCursor,
-      ...(params.get("q") ? { q: params.get("q") } : {}),
-      ...(params.get("level") ? { level: params.get("level") } : {}),
-      ...(params.get("district") ? { district: params.get("district") } : {}),
-      ...(params.get("tags") ? { tags: params.get("tags") } : {}),
-      feed: directoryOptions.feed,
-      ...(directoryOptions.hideAutoGenerated
-        ? { hideAutoGenerated: "true" }
-        : {}),
-    });
     const payload = await fetchJson(`/api/candidates?${query.toString()}`, {
       auth: true,
     });
+    if (!isCurrent()) return;
     const incoming = (payload.items || []).map(normalizeCandidate);
-    const seenKeys = new Set(
-      list.items.map(
-        (item) =>
-          normalizeString(item.candidateId) ||
-          normalizeString(item.officialId) ||
-          normalizeString(item.entityId) ||
-          normalizeString(item.username) ||
-          normalizeString(item.displayName),
-      ),
-    );
-    const nextItems = incoming.filter((item) => {
-      const candidateKey =
-        normalizeString(item.candidateId) ||
-        normalizeString(item.officialId) ||
-        normalizeString(item.entityId) ||
-        normalizeString(item.username) ||
-        normalizeString(item.displayName);
-      if (!candidateKey || seenKeys.has(candidateKey)) {
-        return false;
-      }
-      seenKeys.add(candidateKey);
-      return true;
-    });
+    const coverage =
+      payload.directoryCoverage || (append ? list.coverage : null);
+    const needsV2 = options.jurisdiction !== "US" || options.view === "history";
+    const hasV2 =
+      coverage ||
+      Number(payload.directoryVersion) === 2 ||
+      incoming.some((item) => item.directoryStatus && item.jurisdiction);
+    list.scopeUnavailable = Boolean(needsV2 && !hasV2);
+    list.coverage = coverage;
+    const existing = append ? list.items : [];
+    const seenKeys = new Set(existing.map(candidateDirectoryItemKey));
+    const nextItems = list.scopeUnavailable
+      ? []
+      : incoming.filter((item) => {
+          const key = candidateDirectoryItemKey(item);
+          if (!key || seenKeys.has(key)) return false;
+          seenKeys.add(key);
+          return true;
+        });
     const nextCursor =
       normalizeString(payload.cursor || payload.nextCursor) || null;
 
-    list.items = list.items.concat(nextItems);
+    list.items = existing.concat(nextItems);
     list.nextCursor =
-      nextCursor === previousCursor && nextItems.length === 0
+      list.scopeUnavailable || nextCursor === previousCursor
         ? null
         : nextCursor;
     list.loaded = true;
+    list.lastSuccessfulAt = Date.now();
   } catch (error) {
-    list.error =
-      normalizeString(error?.message) || "More candidates could not be loaded.";
+    if (isCurrent()) {
+      const label = candidateDirectoryFeedLabel(options.feed);
+      list.error =
+        normalizeString(error?.message) ||
+        `${append ? "More " : ""}${label} could not be loaded.`;
+    }
   } finally {
-    list.loadingMore = false;
-    scheduleRender();
+    if (isCurrent()) {
+      list.loading = false;
+      list.loadingMore = false;
+      scheduleRender();
+    }
   }
+}
+
+function loadMoreCandidateList() {
+  return loadCandidateList({ append: true });
+}
+
+/** Poll only the visible directory, with bounded retries after failures. */
+function refreshCandidateDirectoryIfDue(now = Date.now()) {
+  if (document.hidden || getCurrentRoute().routeKey !== ROUTE_KEY_CANDIDATES)
+    return;
+  const list = state.pages.candidates.list;
+  if (
+    !list.loaded ||
+    list.loading ||
+    list.loadingMore ||
+    now - (list.lastAttemptAt || 0) < 5 * 60 * 1000
+  )
+    return;
+  loadCandidateList({ refresh: true, background: true }).catch(() => {});
 }
 
 async function loadCandidateDetail(candidateId, { refresh = false } = {}) {
@@ -25352,7 +25540,9 @@ async function decideCoalitionJoinRequest(decision, userId, applicationId) {
   const path = window.location.pathname;
   const request = workspace.joinRequests.find(
     (item) =>
-      item.isPending && item.userId === userId && item.applicationId === applicationId,
+      item.isPending &&
+      item.userId === userId &&
+      item.applicationId === applicationId,
   );
   const isCurrent = () =>
     actor &&
@@ -25370,47 +25560,60 @@ async function decideCoalitionJoinRequest(decision, userId, applicationId) {
   workspace.error = "";
   scheduleRender();
   try {
-    const reason = decision === "reject"
-      ? await requestTextPrompt({
-          eyebrow: "Organization access",
-          title: "Reject join request?",
-          message: "You can include a reason for the decision.",
-          inputLabel: "Optional rejection reason",
-          confirmLabel: "Reject request",
-          icon: "close",
-          tone: "danger",
-        })
-      : "";
+    const reason =
+      decision === "reject"
+        ? await requestTextPrompt({
+            eyebrow: "Organization access",
+            title: "Reject join request?",
+            message: "You can include a reason for the decision.",
+            inputLabel: "Optional rejection reason",
+            confirmLabel: "Reject request",
+            icon: "close",
+            tone: "danger",
+          })
+        : "";
     if (reason === null || !isCurrent()) return;
     await fetchJsonRaw(
       `/api/coalitions/${encodeURIComponent(coalitionId)}/join_requests/${encodeURIComponent(userId)}/${decision}`,
       {
         auth: true,
         method: "POST",
-        body: { ...(applicationId ? { applicationId } : {}), ...(reason ? { reason } : {}) },
+        body: {
+          ...(applicationId ? { applicationId } : {}),
+          ...(reason ? { reason } : {}),
+        },
         beforeDispatch: () => {
           if (!isCurrent()) throw new Error("join_review_context_changed");
         },
       },
     );
     if (!isCurrent()) return;
-    showToast(decision === "approve" ? "Join request approved." : "Join request rejected.");
+    showToast(
+      decision === "approve"
+        ? "Join request approved."
+        : "Join request rejected.",
+    );
     await loadCoalitionDetail(coalitionId, { refresh: true });
   } catch (error) {
     if (!isCurrent()) return;
     if (error.payload?.error === "join_application_state_changed") {
-      showToast("The application changed. Review the latest version before making a decision.");
+      showToast(
+        "The application changed. Review the latest version before making a decision.",
+      );
       await loadCoalitionDetail(coalitionId, { refresh: true });
     } else {
-      workspace.error = decision === "approve" ? "Join request could not be approved." : "Join request could not be rejected.";
+      workspace.error =
+        decision === "approve"
+          ? "Join request could not be approved."
+          : "Join request could not be rejected.";
       showToast(workspace.error);
     }
   } finally {
-    if (workspace.actionPendingKey === actionKey) workspace.actionPendingKey = "";
+    if (workspace.actionPendingKey === actionKey)
+      workspace.actionPendingKey = "";
     scheduleRender();
   }
 }
-
 
 async function cancelCoalitionInvitation(userId) {
   const coalitionId = currentCoalitionDetailId();
@@ -37214,9 +37417,12 @@ async function loadCoalitionDetail(coalitionId, { refresh = false } = {}) {
         byKey.joinRequests.value,
         ["items", "requests", "joinRequests"],
       ).map(normalizeCoalitionJoinRequest);
-      reviewWorkspace.joinRequestsCursor = normalizeString(byKey.joinRequests.value?.nextCursor);
+      reviewWorkspace.joinRequestsCursor = normalizeString(
+        byKey.joinRequests.value?.nextCursor,
+      );
     } else {
-      reviewWorkspace.joinRequestsError = "Could not load join requests. Try again.";
+      reviewWorkspace.joinRequestsError =
+        "Could not load join requests. Try again.";
     }
   }
   if (byKey.missions.status === "fulfilled") {
@@ -37791,10 +37997,15 @@ async function submitOfficialVoteOpinion(officialId, voteId, opinion) {
   }
 }
 
-async function toggleCandidateFollow(candidateId, officialId = "") {
+async function toggleCandidateFollow(
+  candidateId,
+  officialId = "",
+  entityId = "",
+) {
   const normalizedCandidateId = decodeRouteSegment(candidateId);
   const normalizedOfficialId = decodeRouteSegment(officialId);
-  if (!normalizedCandidateId && !normalizedOfficialId) {
+  const normalizedEntityId = decodeRouteSegment(entityId);
+  if (!normalizedCandidateId && !normalizedOfficialId && !normalizedEntityId) {
     return;
   }
   if (!state.auth.session) {
@@ -37804,6 +38015,7 @@ async function toggleCandidateFollow(candidateId, officialId = "") {
   const pendingKey = candidateFollowPendingKey(
     normalizedCandidateId,
     normalizedOfficialId,
+    normalizedEntityId,
   );
   if (pendingKey && candidateFollowPendingKeys.has(pendingKey)) {
     return;
@@ -37814,7 +38026,9 @@ async function toggleCandidateFollow(candidateId, officialId = "") {
   }
   const path = normalizedOfficialId
     ? `/api/officials/${encodeURIComponent(normalizedOfficialId)}/follow`
-    : `/api/candidates/${encodeURIComponent(normalizedCandidateId)}/follow`;
+    : normalizedEntityId
+      ? `/api/auto-candidates/${encodeURIComponent(normalizedEntityId)}/follow`
+      : `/api/candidates/${encodeURIComponent(normalizedCandidateId)}/follow`;
   try {
     const payload = await fetchJson(path, {
       auth: true,
@@ -37830,6 +38044,7 @@ async function toggleCandidateFollow(candidateId, officialId = "") {
           item,
           normalizedCandidateId,
           normalizedOfficialId,
+          normalizedEntityId,
         )
           ? applyResolvedFollowState(item, nextFollowing, nextFollowersCount)
           : item,
@@ -37840,6 +38055,7 @@ async function toggleCandidateFollow(candidateId, officialId = "") {
           item,
           normalizedCandidateId,
           normalizedOfficialId,
+          normalizedEntityId,
         )
           ? applyResolvedFollowState(item, nextFollowing, nextFollowersCount)
           : item,
@@ -37851,6 +38067,7 @@ async function toggleCandidateFollow(candidateId, officialId = "") {
         candidateDetail,
         normalizedCandidateId,
         normalizedOfficialId,
+        normalizedEntityId,
       )
     ) {
       state.pages.candidates.detail.item = applyResolvedFollowState(
@@ -37860,6 +38077,18 @@ async function toggleCandidateFollow(candidateId, officialId = "") {
       );
     }
     const officialDetail = state.pages.candidates.officialDetail.item;
+    const autoDetail = state.pages.candidates.autoDetail.item;
+    if (
+      autoDetail &&
+      normalizedEntityId &&
+      resolveCandidateEntityId(autoDetail) === normalizedEntityId
+    ) {
+      state.pages.candidates.autoDetail.item = applyResolvedFollowState(
+        autoDetail,
+        nextFollowing,
+        nextFollowersCount,
+      );
+    }
     if (
       officialDetail &&
       normalizedOfficialId &&
@@ -75314,7 +75543,47 @@ function persistCandidateCollapsedPartyGroups() {
   }
 }
 
+function renderCandidateDirectoryStatus(item) {
+  const label = CANDIDATE_DIRECTORY_STATUS_LABELS.get(item.directoryStatus);
+  if (!label) return "";
+  const jurisdiction = candidateDirectoryJurisdictionLabels.get(
+    item.jurisdiction,
+  );
+  const updated = formatCalendarDate(item.sourceAsOf);
+  const effective = formatCalendarDate(item.effectiveAt);
+  const raceCall = item.raceCall;
+  return `<div class="shared-card__meta shared-candidate-directory-status">
+    <strong>${escapeHtml(label)}</strong>
+    ${jurisdiction && item.jurisdiction !== "US" ? `<span>${escapeHtml(jurisdiction)}</span>` : ""}
+    ${effective ? `<span>Effective ${escapeHtml(effective)}</span>` : ""}
+    <span>${escapeHtml(candidateDirectoryHealthLabel(item.sourceHealth))}</span>
+    ${item.sourceUrl ? `<a href="${escapeHtml(item.sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.sourceName || "View source")}</a>` : ""}
+    ${
+      raceCall
+        ? `<a href="${escapeHtml(raceCall.sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(raceCall.sourceName)}</a>
+           ${raceCall.calledAt ? `<span>${escapeHtml(formatCalendarDate(raceCall.calledAt))}</span>` : ""}`
+        : updated
+          ? `<span>Source as of ${escapeHtml(updated)}</span>`
+          : ""
+    }
+  </div>`;
+}
+
 function renderCandidatePreviewCard(candidate, currentPath) {
+  if (candidate.directoryStatus === "vacant") {
+    const districtLabel = candidateDisplayDistrictLabel(candidate);
+    return `<article class="shared-card shared-card--candidate-preview">
+      <div class="shared-card__body shared-card__body--candidate-preview">
+        <h3>${escapeHtml(candidate.officeTitle || candidate.displayName)}</h3>
+        ${districtLabel ? `<div class="shared-card__meta">${escapeHtml(districtLabel)}</div>` : ""}
+        ${renderCandidateDirectoryStatus(candidate)}
+      </div>
+    </article>`;
+  }
+  const sourceOnly =
+    candidate.directoryStatus &&
+    candidate.kind === "raceCandidate" &&
+    !resolveCandidateEntityId(candidate);
   const followTarget = resolveCandidateFollowTarget(candidate);
   const partyToken = normalizedCandidatePartyToken(candidate);
   const partyLabel = candidatePartyLabelForKey(partyToken || "UNK", candidate);
@@ -75333,7 +75602,12 @@ function renderCandidatePreviewCard(candidate, currentPath) {
         ${districtLabel ? `<span>${escapeHtml(districtLabel)}</span>` : ""}
       </div>
       <h3>${escapeHtml(partyToken ? `${candidate.displayName} (${partyToken})` : candidate.displayName)}</h3>
-      <p class="shared-card__summary">${escapeHtml(candidate.bio || (candidate.kind === "official" ? "Open the official profile to see office details and the report card." : candidate.kind === "raceCandidate" ? "Open the auto-generated profile to see election details and any linked Polis profile." : "Open the candidate page to see recent posts, events, and campaign details."))}</p>
+      ${renderCandidateDirectoryStatus(candidate)}
+      <p class="shared-card__summary">${escapeHtml(candidate.bio || (sourceOnly ? "Candidate information from the election source." : candidate.kind === "official" ? "Open the official profile to see office details and the report card." : candidate.kind === "raceCandidate" ? "Open the auto-generated profile to see election details and any linked Polis profile." : "Open the candidate page to see recent posts, events, and campaign details."))}</p>
+      ${
+        sourceOnly
+          ? ""
+          : `
       <div class="shared-card__meta shared-card__meta--candidate-preview">
         <span>${escapeHtml(formatCount(candidate.followersCount))} followers</span>
         ${
@@ -75350,8 +75624,10 @@ function renderCandidatePreviewCard(candidate, currentPath) {
             : ""
         }
         ${
-          followTarget.candidateId || followTarget.officialId
-            ? `<button class="shared-feed-chip" data-action="candidate-follow" data-candidate-id="${escapeHtml(followTarget.candidateId)}" data-official-id="${escapeHtml(followTarget.officialId)}">${candidate.isFollowing ? "Following" : "Follow"}</button>`
+          followTarget.candidateId ||
+          followTarget.officialId ||
+          followTarget.entityId
+            ? `<button class="shared-feed-chip" data-action="candidate-follow" data-candidate-id="${escapeHtml(followTarget.candidateId)}" data-official-id="${escapeHtml(followTarget.officialId)}" data-entity-id="${escapeHtml(followTarget.entityId || "")}">${candidate.isFollowing ? "Following" : "Follow"}</button>`
             : ""
         }
         ${
@@ -75360,6 +75636,8 @@ function renderCandidatePreviewCard(candidate, currentPath) {
             : ""
         }
       </div>
+      `
+      }
     </div>
   </article>`;
 }
@@ -75388,6 +75666,41 @@ function renderCandidatePartyGroup(group, currentPath) {
   </section>`;
 }
 
+function renderCandidateDirectoryCoverage(list, options) {
+  if (!list.loaded || list.loading) return "";
+  if (list.scopeUnavailable) {
+    return '<p class="shared-page__hint" role="status">Verified directory coverage is unavailable for this view.</p>';
+  }
+  const coverage = list.coverage;
+  if (!coverage) return "";
+  const count = (value) =>
+    Array.isArray(value)
+      ? new Set(value).size
+      : Number.isInteger(value)
+        ? value
+        : null;
+  const covered = count(coverage.coveredJurisdictions);
+  const expected = count(coverage.expectedJurisdictions);
+  const checkedAt = formatCalendarDate(
+    coverage.checkedAt || coverage.sourceHealth?.oldestSuccessfulCheckAt,
+  );
+  const messages = [];
+  if (coverage.sourceHealth?.status === "paused") messages.push("Updates paused.");
+  else if (coverage.sourceHealth?.status === "unavailable") messages.push("Some verification dates are unavailable.");
+  else if (coverage.stale) messages.push("Updates delayed.");
+  if (coverage.status === "partial") messages.push("Coverage is incomplete.");
+  if (coverage.status === "unavailable")
+    messages.push("Coverage is unavailable.");
+  if (options.jurisdiction === "US" && covered !== null && expected > 0) {
+    messages.push(`Coverage includes ${covered} of ${expected} jurisdictions.`);
+  }
+  if (checkedAt) messages.push(`Oldest source check ${checkedAt}.`);
+  else messages.push("Verification date unavailable.");
+  return messages.length
+    ? `<p class="shared-page__hint" role="status">${escapeHtml(messages.join(" "))}</p>`
+    : "";
+}
+
 function renderCandidateListPage() {
   const list = state.pages.candidates.list;
   const currentPath = getCurrentPathWithQuery();
@@ -75395,11 +75708,17 @@ function renderCandidateListPage() {
   const feedMode = directoryOptions.feed;
   const isOfficialsMode = feedMode === "officials";
   const activeFeedLabel = candidateDirectoryFeedLabel(feedMode);
+  const isHistory = directoryOptions.view === "history";
   const actionRoute = isOfficialsMode
     ? buildCongressionalReportCardRoute({ returnTo: currentPath })
     : "/election-day";
   ensureCandidateCollapsedPartyGroupsLoaded();
-  const groups = candidatePartyGroups(list.items);
+  const vacancies = list.items.filter(
+    (item) => item.directoryStatus === "vacant",
+  );
+  const groups = candidatePartyGroups(
+    list.items.filter((item) => item.directoryStatus !== "vacant"),
+  );
   const directoryModes = [
     {
       key: "candidates",
@@ -75440,10 +75759,11 @@ function renderCandidateListPage() {
         <div class="shared-candidate-directory-summary">
           <span>${renderIcon(isOfficialsMode ? "file" : "candidate")} ${escapeHtml(activeFeedLabel)}</span>
           <strong>${escapeHtml(formatCount(list.items.length))}</strong>
-          <small>${escapeHtml(candidateDirectoryFeedTitle(feedMode))} loaded in this view.</small>
+          <small>${escapeHtml(isHistory ? "Candidate history" : candidateDirectoryFeedTitle(feedMode))}${directoryOptions.supportsFederal ? ` in ${escapeHtml(candidateDirectoryJurisdictionLabels.get(directoryOptions.jurisdiction))}.` : " loaded in this view."}</small>
         </div>
       </section>
       ${renderCandidateDirectoryFilters(list, feedMode, isOfficialsMode)}
+      ${renderCandidateDirectoryCoverage(list, directoryOptions)}
       ${
         list.loading
           ? `<div class="shared-page__loading">Loading ${escapeHtml(activeFeedLabel)}...</div>`
@@ -75456,11 +75776,25 @@ function renderCandidateListPage() {
             ? groups
                 .map((group) => renderCandidatePartyGroup(group, currentPath))
                 .join("")
-            : list.loaded && !list.loading
-              ? `<div class="shared-page__empty">${escapeHtml(candidateDirectoryEmptyMessage(feedMode))}</div>`
+            : list.loaded &&
+                !list.loading &&
+                !list.scopeUnavailable &&
+                !vacancies.length &&
+                !list.nextCursor
+              ? `<div class="shared-page__empty">${escapeHtml(isHistory ? "No historical candidacies match these filters." : candidateDirectoryEmptyMessage(feedMode))}</div>`
               : ""
         }
       </div>
+      ${
+        vacancies.length
+          ? `<section aria-label="Vacant seats">
+        <h2>Vacant seats</h2>
+        <div class="shared-card-grid shared-card-grid--candidates">
+          ${vacancies.map((item) => renderCandidatePreviewCard(item, currentPath)).join("")}
+        </div>
+      </section>`
+          : ""
+      }
       ${
         list.loadingMore
           ? `<div class="shared-page__hint">Loading more ${escapeHtml(activeFeedLabel)}...</div>`
@@ -76156,6 +76490,7 @@ function renderCandidateDetailPage() {
           <button class="shared-feed-chip" data-action="navigate" data-route="/events?q=${encodeURIComponent(candidate.displayName)}">Related events</button>
         </div>
       </div>
+      ${renderCandidateDirectoryStatus(candidate)}
       ${isEditRoute ? renderCandidateEditForm(candidate, detail, socials) : ""}
       ${detail.error ? `<div class="shared-page__error">${escapeHtml(detail.error)}</div>` : ""}
       <div class="shared-page__split">
@@ -88419,21 +88754,31 @@ function renderOrganizationJoinDirectory(view) {
   return `<section class="organization-join__directory" aria-labelledby="organization-join-public">
     <h2 id="organization-join-public">Public organizations</h2>
     ${view?.directoryError ? `<p class="shared-page__error" role="alert">${escapeHtml(view.directoryError)}</p>` : ""}
-    ${view?.items.length ? `<ul>${view.items.map((item) => {
-      const image = /^https?:\/\//iu.test(item.imageUrl || "") ? item.imageUrl : "";
-      const name = item.name || "Organization";
-      const kind = item.orgKind ? humanizeLabel(item.orgKind) : "";
-      const count = Number.isInteger(item.memberCount)
-        ? `${formatCount(item.memberCount)} ${item.memberCount === 1 ? "member" : "members"}`
-        : "";
-      return `<li>
+    ${
+      view?.items.length
+        ? `<ul>${view.items
+            .map((item) => {
+              const image = /^https?:\/\//iu.test(item.imageUrl || "")
+                ? item.imageUrl
+                : "";
+              const name = item.name || "Organization";
+              const kind = item.orgKind ? humanizeLabel(item.orgKind) : "";
+              const count = Number.isInteger(item.memberCount)
+                ? `${formatCount(item.memberCount)} ${item.memberCount === 1 ? "member" : "members"}`
+                : "";
+              return `<li>
         <button class="organization-join__row" type="button" data-action="organization-join-open" data-coalition-id="${escapeHtml(item.coalitionId)}"${disabled}>
           ${image ? `<img src="${escapeHtml(image)}" alt="" loading="lazy" />` : `<span class="organization-join__avatar" aria-hidden="true">${escapeHtml([...name][0])}</span>`}
           <span><strong>${escapeHtml(name)}</strong><small>${escapeHtml([kind, count].filter(Boolean).join(" · "))}</small></span>
           <span class="organization-join__chevron" aria-hidden="true">${renderIcon("arrowRight")}</span>
         </button>
       </li>`;
-    }).join("")}</ul>` : view?.loaded ? '<p>No public organizations are listed.</p>' : ""}
+            })
+            .join("")}</ul>`
+        : view?.loaded
+          ? "<p>No public organizations are listed.</p>"
+          : ""
+    }
     ${view?.loading ? '<p role="status">Loading organizations…</p>' : view?.directoryError || view?.cursor ? `<button class="shared-feed-chip" type="button" data-action="organization-join-load" data-more="${Boolean(view.cursor)}"${disabled}>${view.directoryError ? "Retry" : "Load more"}</button>` : ""}
   </section>
   <form class="organization-join__form" data-route-form="coalition-join-code">
@@ -88465,10 +88810,14 @@ function renderOrganizationJoinApplication(view) {
     <label>Full name <input name="fullName" autocomplete="name" maxlength="120" required value="${escapeHtml(draft.fullName)}"${disabled} /></label>
     <label>Email <input name="email" type="email" autocomplete="email" maxlength="254" required value="${escapeHtml(draft.email)}"${disabled} /></label>
     <label>Why do you want to join? <textarea name="reason" maxlength="2000" rows="4" required${disabled}>${escapeHtml(draft.reason)}</textarea></label>
-    ${form.questions.map(({ id, label, required }) => `<label>
-      ${escapeHtml(label)}${required ? "" : ' <small>(optional)</small>'}
+    ${form.questions
+      .map(
+        ({ id, label, required }) => `<label>
+      ${escapeHtml(label)}${required ? "" : " <small>(optional)</small>"}
       <textarea name="question:${escapeHtml(id)}" rows="3" maxlength="1000"${required ? " required" : ""}${disabled}>${escapeHtml(draft.answers.get(id) || "")}</textarea>
-    </label>`).join("")}
+    </label>`,
+      )
+      .join("")}
     <p>Polis stores this application with your account and shares your answers with authorized reviewers at ${name}. <a href="/privacy-policy#organization-membership-applications">Privacy Policy</a></p>
     <div class="shared-card__actions">
       <button class="shared-feed-chip shared-feed-chip--primary" type="submit"${disabled}>${busy ? "Submitting…" : "Submit application"}</button>
@@ -89975,7 +90324,10 @@ function renderCoalitionAccessRequestRow(
         ["Full name", application.fullName],
         ["Email", application.email],
         ["Reason for joining", application.reason],
-        ...(application.answers || []).map((answer) => [answer.label, answer.value]),
+        ...(application.answers || []).map((answer) => [
+          answer.label,
+          answer.value,
+        ]),
       ]
     : [];
   const decisionAttributes = `data-user-id="${escapeHtml(request.userId)}" data-application-id="${escapeHtml(request.applicationId)}"${disabledAttr(Boolean(resource.actionPendingKey))}`;
@@ -90000,10 +90352,14 @@ function renderCoalitionAccessRequestRow(
           : ""
       }
     </div>
-    ${canManage && applicationFields.length ? `<details class="coalition-application-review">
+    ${
+      canManage && applicationFields.length
+        ? `<details class="coalition-application-review">
       <summary>View application</summary>
       <dl>${applicationFields.map(([label, value]) => `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value || "No answer")}</dd>`).join("")}</dl>
-    </details>` : ""}
+    </details>`
+        : ""
+    }
   </article>`;
 }
 
@@ -90060,7 +90416,9 @@ function renderCoalitionAccessRequests(resource, catalog, canManage) {
     return '<div class="shared-page__hint">Join requests are visible to authorized reviewers.</div>';
   }
   const requests = currentCoalitionJoinRequests(resource);
-  const isCurrent = resource.joinRequestsActorId === getAuthenticatedUser(state.auth.session)?.userId;
+  const isCurrent =
+    resource.joinRequestsActorId ===
+    getAuthenticatedUser(state.auth.session)?.userId;
   const error = isCurrent ? resource.joinRequestsError : "";
   const cursor = isCurrent ? resource.joinRequestsCursor : "";
   return `<article class="shared-campaign-panel shared-coalition-access-requests">
@@ -90071,7 +90429,7 @@ function renderCoalitionAccessRequests(resource, catalog, canManage) {
       </div>
     </div>
     ${
-      (resource.loading || resource.joinRequestsLoading)
+      resource.loading || resource.joinRequestsLoading
         ? '<div class="shared-page__loading" role="status">Loading requests…</div>'
         : ""
     }
@@ -90115,9 +90473,15 @@ async function loadMoreCoalitionJoinRequests() {
     currentCoalitionDetailId() === coalitionId &&
     coalitionWorkspace() === workspace &&
     canManageCoalitionJoinRequests(detail.membership);
-  if (!isCurrent() || workspace.joinRequestsLoading || workspace.actionPendingKey) return;
+  if (
+    !isCurrent() ||
+    workspace.joinRequestsLoading ||
+    workspace.actionPendingKey
+  )
+    return;
   const params = new URLSearchParams({ status: workspace.requestStatus });
-  if (workspace.joinRequestsCursor) params.set("cursor", workspace.joinRequestsCursor);
+  if (workspace.joinRequestsCursor)
+    params.set("cursor", workspace.joinRequestsCursor);
   workspace.joinRequestsLoading = true;
   workspace.joinRequestsError = "";
   scheduleRender();
@@ -90132,15 +90496,22 @@ async function loadMoreCoalitionJoinRequests() {
       },
     );
     if (!isCurrent()) return;
-    const requests = new Map(workspace.joinRequests.map((item) => [item.userId, item]));
-    for (const item of readArrayPayload(payload, ["items", "requests", "joinRequests"])) {
+    const requests = new Map(
+      workspace.joinRequests.map((item) => [item.userId, item]),
+    );
+    for (const item of readArrayPayload(payload, [
+      "items",
+      "requests",
+      "joinRequests",
+    ])) {
       const request = normalizeCoalitionJoinRequest(item);
       requests.set(request.userId, request);
     }
     workspace.joinRequests = [...requests.values()];
     workspace.joinRequestsCursor = normalizeString(payload.nextCursor);
   } catch {
-    if (isCurrent()) workspace.joinRequestsError = "Could not load join requests. Try again.";
+    if (isCurrent())
+      workspace.joinRequestsError = "Could not load join requests. Try again.";
   } finally {
     workspace.joinRequestsLoading = false;
     if (isCurrent()) scheduleRender();
@@ -90366,9 +90737,9 @@ function renderCoalitionMembers(detail, coalition, membership) {
   const canManageMembers = canManageCoalitionMembers(membership);
   const canManageRequests = canManageCoalitionJoinRequests(membership);
   const canManageRoles = canManageCoalitionRoles(membership, catalog);
-  const pendingRequestCount = (canManageRequests ? currentCoalitionJoinRequests(resource) : []).filter(
-    (request) => request.isPending,
-  ).length;
+  const pendingRequestCount = (
+    canManageRequests ? currentCoalitionJoinRequests(resource) : []
+  ).filter((request) => request.isPending).length;
   const pendingInviteCount = resource.invitations.filter(
     (invite) => invite.isPending,
   ).length;
@@ -99096,6 +99467,7 @@ function renderOfficialDetailPage() {
   return `<section class="shared-page shared-official-profile-page">
     ${renderTopChrome()}
     <div class="shared-page__content">
+      ${renderCandidateDirectoryStatus(official)}
       <div class="shared-page__back-row">
         <button class="shared-feed-chip" type="button" data-action="navigate" data-route="${escapeHtml(returnTo || "/candidates")}">Back</button>
       </div>
@@ -99169,6 +99541,7 @@ function renderAutoCandidateDetailPage() {
   return `<section class="shared-page">
     ${renderTopChrome()}
     <div class="shared-page__content">
+      ${renderCandidateDirectoryStatus(candidate)}
       <div class="shared-page__back-row">
         <button class="shared-feed-chip" type="button" data-action="navigate" data-route="${escapeHtml(returnTo || "/candidates")}">Back</button>
       </div>
@@ -99211,6 +99584,7 @@ function renderAutoCandidateDetailPage() {
               ? `<button class="shared-feed-chip shared-feed-chip--primary" data-action="navigate" data-route="/candidates/${escapeHtml(encodeURIComponent(candidate.linkedCandidateId))}">Open Claimed Polis Profile</button>`
               : ""
           }
+          <button class="shared-feed-chip" data-action="candidate-follow" data-entity-id="${escapeHtml(candidate.entityId)}" aria-pressed="${candidate.isFollowing ? "true" : "false"}"${disabledAttr(candidateFollowPendingKeys.has(candidateFollowPendingKey("", "", candidate.entityId)))}>${candidate.isFollowing ? "Following" : "Follow"}</button>
         </div>
       </div>
       <div class="shared-stack">
@@ -130770,6 +131144,13 @@ async function handleRootClick(event) {
       target.getAttribute("data-level"),
     ).toLowerCase();
     levelInput.value = level;
+    const hideScope = !candidateDirectorySupportsFederal(level);
+    for (const label of form.querySelectorAll(
+      "[data-candidate-directory-scope]",
+    )) {
+      label.hidden = hideScope;
+      label.querySelector("select").disabled = hideScope;
+    }
     form
       .querySelectorAll('[data-action="candidate-directory-level-select"]')
       .forEach((button) => {
@@ -132170,7 +132551,10 @@ async function handleRootClick(event) {
     return;
   }
 
-  if (action === "coalition-request-approve" || action === "coalition-request-reject") {
+  if (
+    action === "coalition-request-approve" ||
+    action === "coalition-request-reject"
+  ) {
     void decideCoalitionJoinRequest(
       action.endsWith("-reject") ? "reject" : "approve",
       target.dataset.userId,
@@ -133910,6 +134294,7 @@ async function handleRootClick(event) {
     toggleCandidateFollow(
       target.getAttribute("data-candidate-id"),
       target.getAttribute("data-official-id"),
+      target.getAttribute("data-entity-id"),
     ).catch(() => {
       showToast("Candidate follow failed.");
     });
@@ -137390,7 +137775,11 @@ function handleCommentSubmit(event) {
     }
     if (formKind === "candidates-filter") {
       const query = new URLSearchParams();
-      query.set("feed", normalizeCandidateDirectoryFeed(formData.get("feed")));
+      const options = candidateDirectoryOptionsFromParams(formData);
+      query.set("feed", options.feed);
+      if (options.jurisdiction !== "US")
+        query.set("jurisdiction", options.jurisdiction);
+      if (options.view === "history") query.set("view", options.view);
       ["q", "level", "district", "tags"].forEach((key) => {
         const value = normalizeString(formData.get(key));
         if (value) {
@@ -138905,6 +139294,7 @@ function attachGlobalListeners() {
     loadCurrentRoute().catch(() => {});
     scheduleRender();
   });
+  window.setInterval(refreshCandidateDirectoryIfDue, 5 * 60 * 1000);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       textingWorkspacePage.exit();
@@ -138918,6 +139308,7 @@ function attachGlobalListeners() {
       return;
     }
     refreshTextingOnResume();
+    refreshCandidateDirectoryIfDue();
     refreshCoalitionCalendarOnResume().catch(() => {});
     refreshCoalitionAdministrationOnResume().catch(() => {});
     organizationDashboardPage.resume().catch(() => {});
