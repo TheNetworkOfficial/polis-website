@@ -21858,7 +21858,10 @@ function loadMoreCandidateList() {
 }
 
 /** Poll only the visible directory, with bounded retries after failures. */
-function refreshCandidateDirectoryIfDue(now = Date.now()) {
+function refreshCandidateDirectoryIfDue(
+  now = Date.now(),
+  { scheduled = false } = {},
+) {
   if (document.hidden || getCurrentRoute().routeKey !== ROUTE_KEY_CANDIDATES)
     return;
   const list = state.pages.candidates.list;
@@ -21866,7 +21869,7 @@ function refreshCandidateDirectoryIfDue(now = Date.now()) {
     !list.loaded ||
     list.loading ||
     list.loadingMore ||
-    now - (list.lastAttemptAt || 0) < 5 * 60 * 1000
+    (!scheduled && now - (list.lastAttemptAt || 0) < 5 * 60 * 1000)
   )
     return;
   loadCandidateList({ refresh: true, background: true }).catch(() => {});
@@ -139294,7 +139297,10 @@ function attachGlobalListeners() {
     loadCurrentRoute().catch(() => {});
     scheduleRender();
   });
-  window.setInterval(refreshCandidateDirectoryIfDue, 5 * 60 * 1000);
+  window.setInterval(
+    () => refreshCandidateDirectoryIfDue(Date.now(), { scheduled: true }),
+    5 * 60 * 1000,
+  );
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       textingWorkspacePage.exit();

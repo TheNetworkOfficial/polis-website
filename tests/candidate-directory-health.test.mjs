@@ -55,14 +55,31 @@ test("source freshness expires while preserving its last verified date", () => {
 test("directory coverage labels checks separately from old roster publication", () => {
   const render = vm.runInNewContext(
     `${extract("renderCandidateDirectoryCoverage")}\nrenderCandidateDirectoryCoverage;`,
-    { formatCalendarDate: (value) => value?.slice(0, 10) || "", escapeHtml: (value) => value },
+    {
+      formatCalendarDate: (value) => value?.slice(0, 10) || "",
+      escapeHtml: (value) => value,
+    },
   );
-  const html = render({ loaded: true, coverage: { status: "verified", asOf: "2026-11-11T12:00:00Z",
-    checkedAt: "2026-11-13T12:00:00Z", coveredJurisdictions: 56, expectedJurisdictions: 56 } }, { jurisdiction: "US" });
+  const html = render(
+    {
+      loaded: true,
+      coverage: {
+        status: "verified",
+        asOf: "2026-11-11T12:00:00Z",
+        checkedAt: "2026-11-13T12:00:00Z",
+        coveredJurisdictions: 56,
+        expectedJurisdictions: 56,
+      },
+    },
+    { jurisdiction: "US" },
+  );
   assert.match(html, /56 of 56 jurisdictions/);
   assert.match(html, /Oldest source check 2026-11-13/);
   assert.doesNotMatch(html, /2026-11-11/);
-  assert.match(render({ loaded: true, coverage: { asOf: "2026-11-11T12:00:00Z" } }, {}), /Verification date unavailable/);
+  assert.match(
+    render({ loaded: true, coverage: { asOf: "2026-11-11T12:00:00Z" } }, {}),
+    /Verification date unavailable/,
+  );
 });
 
 test("new directory identities follow through their own endpoint and update list and profile together", async () => {
@@ -140,12 +157,17 @@ test("only the visible directory refreshes after five minutes, without clearing 
   );
   refresh(300999);
   assert.equal(calls.length, 0);
+  // The first page load starts after the interval is registered. Its age can
+  // still be a few milliseconds under five minutes at the first timer tick.
+  refresh(300999, { scheduled: true });
+  assert.equal(calls.length, 1);
+  calls.length = 0;
   refresh(301000);
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
     { refresh: true, background: true },
   ]);
   document.hidden = true;
-  refresh(601000);
+  refresh(601000, { scheduled: true });
   document.hidden = false;
   route.routeKey = "messages";
   refresh(601000);
