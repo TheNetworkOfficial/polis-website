@@ -75562,7 +75562,7 @@ function renderCandidateDirectoryStatus(item) {
       raceCall
         ? `<a href="${escapeHtml(raceCall.sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(raceCall.sourceName)}</a>
            ${raceCall.calledAt ? `<span>${escapeHtml(formatCalendarDate(raceCall.calledAt))}</span>` : ""}`
-        : updated
+        : updated && !item.sourceHealth
           ? `<span>Source as of ${escapeHtml(updated)}</span>`
           : ""
     }

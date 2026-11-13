@@ -89,6 +89,27 @@ test("publisher attribution remains visible when the original call time is absen
   assert.doesNotMatch(markup, /Nov(?:ember)?\.?\s+5|2026/u);
 });
 
+test("verified source health replaces the ambiguous older record-date label", () => {
+  const pending = { ...candidate, directoryStatus: "results_pending" };
+  const legacy = directory.renderCandidateDirectoryStatus(
+    directory.normalizeCandidate(pending),
+  );
+  assert.match(legacy, /Source as of/u);
+
+  const verified = directory.renderCandidateDirectoryStatus(
+    directory.normalizeCandidate({
+      ...pending,
+      sourceHealth: {
+        status: "fresh",
+        lastSuccessfulAt: "2026-11-13T12:00:00Z",
+        staleAfterSeconds: 3600,
+      },
+    }),
+  );
+  assert.match(verified, /Last verified/u);
+  assert.doesNotMatch(verified, /Source as of/u);
+});
+
 test("the call is omitted when pending, certified, serving or malformed", () => {
   for (const [overrides, label] of [
     [{ directoryStatus: "results_pending" }, "Results pending"],
