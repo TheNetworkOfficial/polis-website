@@ -14,6 +14,52 @@ function extract(name) {
   return source.slice(start, source.indexOf("\n}", start) + 2);
 }
 
+test("the Congressional default is labeled accurately and keeps state and local routes", () => {
+  const levels = source.match(
+    /const CANDIDATE_DIRECTORY_LEVELS = \[[\s\S]*?\];/u,
+  );
+  assert.ok(levels);
+  const api = vm.runInNewContext(
+    [
+      levels[0],
+      ...[
+        "normalizeString",
+        "normalizeCandidateDirectoryFeed",
+        "candidateDirectorySupportsFederal",
+        "candidateDirectoryOptionsFromParams",
+        "candidateDirectoryQuery",
+      ].map(extract),
+      "({ levels: CANDIDATE_DIRECTORY_LEVELS, candidateDirectoryOptionsFromParams, candidateDirectoryQuery })",
+    ].join("\n"),
+    {
+      URLSearchParams,
+      candidateDirectoryJurisdictionLabels: new Map([["US", "Nationwide"]]),
+    },
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(api.levels)), [
+    { value: "federal", label: "Congress" },
+    { value: "state", label: "State" },
+    { value: "county", label: "County" },
+    { value: "city", label: "City/Township" },
+  ]);
+  for (const params of [new URLSearchParams(), new URLSearchParams("level=")]) {
+    const options = api.candidateDirectoryOptionsFromParams(params);
+    const query = api.candidateDirectoryQuery(params, options);
+    assert.equal(options.level, "federal");
+    assert.equal(query.get("directoryVersion"), "2");
+    assert.equal(query.get("level"), "federal");
+  }
+  for (const level of ["state", "county", "city"]) {
+    const params = new URLSearchParams({ level });
+    const options = api.candidateDirectoryOptionsFromParams(params);
+    const query = api.candidateDirectoryQuery(params, options);
+    assert.equal(options.supportsFederal, false);
+    assert.equal(query.get("level"), level);
+    assert.equal(query.has("directoryVersion"), false);
+    assert.equal(query.has("jurisdiction"), false);
+  }
+});
+
 test("source freshness expires while preserving its last verified date", () => {
   const api = vm.runInNewContext(
     [

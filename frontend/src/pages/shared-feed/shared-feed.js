@@ -1405,8 +1405,7 @@ const DISCOVER_OPENED_CALENDAR_DATES_STORAGE_KEY =
 const DISCOVER_VIEWED_ACHIEVEMENTS_STORAGE_KEY =
   "prefs.discover.achievements.viewed.v1";
 const CANDIDATE_DIRECTORY_LEVELS = [
-  { value: "", label: "All levels" },
-  { value: "federal", label: "Federal" },
+  { value: "federal", label: "Congress" },
   { value: "state", label: "State" },
   { value: "county", label: "County" },
   { value: "city", label: "City/Township" },
@@ -21566,7 +21565,7 @@ function candidateDirectoryOptionsFromParams(
   const feed = normalizeCandidateDirectoryFeed(
     params.get("feed") || params.get("mode"),
   );
-  const level = normalizeString(params.get("level")).toLowerCase();
+  const level = normalizeString(params.get("level")).toLowerCase() || "federal";
   const supportsFederal = candidateDirectorySupportsFederal(level);
   const jurisdiction = normalizeString(
     params.get("jurisdiction"),
