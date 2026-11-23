@@ -31,8 +31,10 @@ const directory = vm.runInNewContext(
       "normalizeTagList",
       "normalizeCandidateRaceCall",
       "safeDirectorySourceUrl",
+      "normalizeCertificationTiming",
       "candidateDirectoryHealthLabel",
       "normalizeCandidate",
+      "renderCertificationTiming",
       "renderCandidateDirectoryStatus",
     ].map(extract),
     "({ normalizeCandidate, renderCandidateDirectoryStatus });",
@@ -62,6 +64,62 @@ const candidate = {
   sourceAsOf: "2026-11-07T18:30:00Z",
   raceCall,
 };
+
+test("certification timing stays separate from race calls and certified outcomes", () => {
+  const timing = {
+    expectedDate: "2026-12-01",
+    milestone: "certification",
+    sourceLabel: "Tennessee Elections Division",
+    sourceUrl: null,
+    overdue: false,
+  };
+  const render = (row) =>
+    directory.renderCandidateDirectoryStatus(directory.normalizeCandidate(row));
+  const called = render({ ...candidate, certificationTiming: timing });
+  assert.match(called, /<strong>Race called<\/strong>/u);
+  assert.match(
+    called,
+    /Certification expected <time datetime="2026-12-01">[^<]+<\/time> · Tennessee Elections Division/u,
+  );
+  assert.doesNotMatch(called, /Official-elect|href="null"/u);
+
+  const overdue = render({
+    ...candidate,
+    directoryStatus: "results_pending",
+    certificationTiming: {
+      ...timing,
+      expectedDate: "2026-12-03",
+      milestone: "results_declaration",
+      sourceLabel: "Mississippi Secretary of State",
+      sourceUrl: "https://sos.ms.gov/calendar.pdf#page=15",
+      overdue: true,
+    },
+  });
+  assert.match(overdue, /<strong>Results pending<\/strong>/u);
+  assert.match(overdue, /href="https:\/\/sos\.ms\.gov\/calendar\.pdf#page=15"/u);
+  assert.match(overdue, /Results declaration still unverified · expected/u);
+
+  for (const directoryStatus of ["official_elect", "serving", "lost"]) {
+    assert.doesNotMatch(
+      render({ ...candidate, directoryStatus, certificationTiming: timing }),
+      /2026-12-01/u,
+    );
+  }
+  assert.doesNotMatch(
+    render({
+      ...candidate,
+      certificationTiming: { ...timing, expectedDate: "2026-02-30" },
+    }),
+    /Certification expected/u,
+  );
+  assert.doesNotMatch(
+    render({
+      ...candidate,
+      certificationTiming: { ...timing, sourceUrl: "javascript:alert(1)" },
+    }),
+    /javascript:/u,
+  );
+});
 
 test("race calls show a safe, attributed link on a candidate card", () => {
   const item = directory.normalizeCandidate(candidate);

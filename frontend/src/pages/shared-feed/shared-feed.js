@@ -13213,6 +13213,34 @@ function safeDirectorySourceUrl(value) {
   }
 }
 
+/** Timing is planning information from the election authority. */
+function normalizeCertificationTiming(value) {
+  const expectedDate = value?.expectedDate;
+  const sourceLabel = normalizeString(value?.sourceLabel);
+  if (
+    typeof expectedDate !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/u.test(expectedDate) ||
+    !["certification", "results_declaration"].includes(value.milestone) ||
+    !sourceLabel
+  ) {
+    return null;
+  }
+  const date = new Date(expectedDate + "T00:00:00Z");
+  if (
+    !Number.isFinite(date.getTime()) ||
+    date.toISOString().slice(0, 10) !== expectedDate
+  ) {
+    return null;
+  }
+  return {
+    expectedDate,
+    milestone: value.milestone,
+    sourceLabel,
+    sourceUrl: safeDirectorySourceUrl(value.sourceUrl),
+    overdue: value.overdue === true,
+  };
+}
+
 /** Check elapsed freshness even when a cached response said fresh. */
 function candidateDirectoryHealthLabel(health, now = Date.now()) {
   if (!health) return "Verification date unavailable";
@@ -13259,6 +13287,11 @@ function normalizeCandidate(raw = {}) {
     seatId: normalizeString(raw.seatId),
     directoryStatus,
     raceCall,
+    certificationTiming:
+      kind !== "official" &&
+      ["results_pending", "race_called"].includes(directoryStatus)
+        ? normalizeCertificationTiming(raw.certificationTiming)
+        : null,
     jurisdiction: normalizeString(raw.jurisdiction).toUpperCase(),
     sourceAsOf: normalizeString(raw.sourceAsOf),
     sourceUrl: safeDirectorySourceUrl(raw.sourceUrl),
@@ -75545,6 +75578,22 @@ function persistCandidateCollapsedPartyGroups() {
   }
 }
 
+function renderCertificationTiming(timing) {
+  if (!timing) return "";
+  const milestone =
+    timing.milestone === "results_declaration"
+      ? "Results declaration"
+      : "Certification";
+  const prefix = timing.overdue
+    ? `${milestone} still unverified · expected`
+    : `${milestone} expected`;
+  const date = `<time datetime="${escapeHtml(timing.expectedDate)}">${escapeHtml(formatCalendarDate(timing.expectedDate))}</time>`;
+  const note = `${escapeHtml(prefix)} ${date} · ${escapeHtml(timing.sourceLabel)}`;
+  return timing.sourceUrl
+    ? `<a href="${escapeHtml(timing.sourceUrl)}" target="_blank" rel="noopener noreferrer">${note}</a>`
+    : `<span>${note}</span>`;
+}
+
 function renderCandidateDirectoryStatus(item) {
   const label = CANDIDATE_DIRECTORY_STATUS_LABELS.get(item.directoryStatus);
   if (!label) return "";
@@ -75557,6 +75606,7 @@ function renderCandidateDirectoryStatus(item) {
   return `<div class="shared-card__meta shared-candidate-directory-status">
     <strong>${escapeHtml(label)}</strong>
     ${jurisdiction && item.jurisdiction !== "US" ? `<span>${escapeHtml(jurisdiction)}</span>` : ""}
+    ${renderCertificationTiming(item.certificationTiming)}
     ${effective ? `<span>Effective ${escapeHtml(effective)}</span>` : ""}
     <span>${escapeHtml(candidateDirectoryHealthLabel(item.sourceHealth))}</span>
     ${item.sourceUrl ? `<a href="${escapeHtml(item.sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.sourceName || "View source")}</a>` : ""}
