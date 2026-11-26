@@ -418,6 +418,49 @@ a {
     var(--polis-fixed-dark-background);
 }
 
+.shared-feed-voter-guide {
+  position: absolute;
+  z-index: 1;
+  top: 22%;
+  inset-inline: 5% max(80px, 15%);
+  display: grid;
+  overflow: hidden;
+  isolation: isolate;
+  min-height: 10rem;
+  border: 1px solid var(--polis-border-strong);
+  border-radius: 14px;
+  color: var(--polis-on-fixed-dark);
+  background: var(--polis-fixed-dark-surface);
+}
+
+.shared-feed-voter-guide > img {
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 0 auto;
+  width: 64%;
+  height: 100%;
+  object-fit: cover;
+  mask-image: linear-gradient(90deg, transparent, #000 50%);
+}
+
+.shared-feed-voter-guide__copy {
+  align-self: end;
+  display: grid;
+  gap: 6px;
+  padding: 16px;
+  overflow-wrap: anywhere;
+}
+
+.shared-feed-voter-guide__copy > span {
+  font-size: 0.825rem;
+  color: var(--polis-on-fixed-dark-muted);
+}
+
+.shared-feed-voter-guide:focus-visible {
+  outline: 2px solid var(--polis-fixed-dark-primary);
+  outline-offset: 3px;
+}
+
 .shared-feed-post__media-unavailable span {
   padding: 10px 14px;
   border: 1px solid rgba(255, 255, 255, 0.16);

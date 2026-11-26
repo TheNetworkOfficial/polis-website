@@ -14,6 +14,8 @@ import {
 const root = document.getElementById("public-guide");
 const search = new URLSearchParams(window.location.search);
 const id = search.get("id");
+const revisionParam = search.get("revision");
+const pinnedRevision = /^\d{1,15}$/u.test(revisionParam || "") ? Number(revisionParam) : null;
 const api = __POLIS_CIVIC_API_BASE_URL__.replace(/\/$/u, "");
 const authConfig = {
   region: __COGNITO_REGION__,
@@ -108,13 +110,19 @@ function status(message, retry = false) {
   root.replaceChildren(panel);
 }
 
+function readerUrl(options = {}) {
+  return "/voter-guide?" + new URLSearchParams({
+    id, ...(pinnedRevision ? { revision: String(pinnedRevision) } : {}), ...options,
+  });
+}
+
 function signIn(task, caption) {
   const problem = element("p", "", "voter-guide__error");
   problem.setAttribute("role", "status");
   const signInButton = action("Sign in", async () => {
-    const returnPath = "/voter-guide?" + new URLSearchParams({ id, task });
+    const returnPath = readerUrl({ task });
     try {
-      sessionStorage.setItem(authIntentKey, JSON.stringify([id, task]));
+      sessionStorage.setItem(authIntentKey, JSON.stringify([id, pinnedRevision, task]));
       await startHostedSignIn(authConfig, { postAuthPath: returnPath });
     } catch {
       try {
@@ -220,6 +228,15 @@ function showGuide(guide) {
     root.replaceChildren(hero, notice);
     return;
   }
+  if (pinnedRevision && guide.revision !== pinnedRevision) {
+    const notice = element("section", "", "voter-guide__panel");
+    notice.append(element("h2", "Guide revision unavailable"));
+    const latest = element("a", "Open current guide", "voter-guide__action");
+    latest.href = "/voter-guide?" + new URLSearchParams({ id });
+    notice.append(latest);
+    root.replaceChildren(notice);
+    return;
+  }
   const badges = element("div", "", "voter-guide__badges");
   if (guide.partial) badges.append(element("span", "Partial guide", "voter-guide__warning"));
   if (Number.isSafeInteger(guide.revision)) badges.append(element("span", "Revision " + guide.revision));
@@ -274,9 +291,9 @@ function showGuide(guide) {
   root.replaceChildren(hero, badges, personalizeButton, recommendations, sources, footer);
   const task = search.get("task");
   if (firstLoad && ["filter", "import"].includes(task)) {
-    history.replaceState(null, "", "/voter-guide?" + new URLSearchParams({ id }));
+    history.replaceState(null, "", readerUrl());
     try {
-      if (sessionStorage.getItem(authIntentKey) === JSON.stringify([id, task])) {
+      if (sessionStorage.getItem(authIntentKey) === JSON.stringify([id, pinnedRevision, task])) {
         sessionStorage.removeItem(authIntentKey);
         void personalize(task);
       }
@@ -292,6 +309,10 @@ async function load() {
   filter = null;
   if (!id || !/^[A-Za-z0-9_-]{1,120}$/u.test(id)) {
     status("Guide unavailable");
+    return;
+  }
+  if (revisionParam !== null && (!Number.isSafeInteger(pinnedRevision) || pinnedRevision < 1)) {
+    status("Guide revision unavailable");
     return;
   }
   root.replaceChildren(element("p", "Loading guide…", "voter-guide__status"));

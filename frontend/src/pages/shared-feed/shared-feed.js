@@ -55,6 +55,7 @@ import {
 } from "./scripts/polisAuthPresentation.js";
 const polisAuthInteractions = createPolisAuthInteractions();
 import polisLogoUrl from "../../assets/images/polis/Polis.png";
+import civicGuideCoverUrl from "../../assets/images/polis/civic_guide_cover.webp";
 
 import {
   SharedFeedAuthError,
@@ -10114,6 +10115,14 @@ function normalizeFeedItem(raw = {}, index = 0) {
   }
 
   const postId = normalizeString(raw.postId);
+  const guide = raw.voterGuideAttachment;
+  const voterGuideAttachment = typeof guide?.publicId === "string" &&
+    /^[A-Za-z0-9_-]{1,120}$/u.test(guide.publicId) &&
+    Number.isSafeInteger(guide.revision) && guide.revision > 0 &&
+    normalizeString(guide.title)
+      ? { publicId: guide.publicId, revision: guide.revision,
+        title: normalizeString(guide.title), publisherName: normalizeString(guide.publisherName) }
+      : null;
   const rawType = normalizeString(raw.mediaType || raw.type).toLowerCase();
   const hasCanonicalMediaPayload = Array.isArray(raw.mediaItems);
   const mediaItems = normalizeOrderedPostMedia(raw);
@@ -10170,6 +10179,7 @@ function normalizeFeedItem(raw = {}, index = 0) {
     kind: "post",
     key: `post:${postId || index}`,
     postId,
+    voterGuideAttachment,
     authorUserId:
       normalizeString(raw.userId || raw.authorUserId || raw.authorId) || null,
     authorDisplayName:
@@ -66538,7 +66548,9 @@ function renderPostItem(item, index) {
       ? `<button class="shared-feed-avatar__follow" data-action="follow-author" data-post-id="${escapeHtml(item.postId)}" aria-label="Follow ${escapeHtml(item.authorDisplayName)}">+</button>`
       : "";
   const mediaMarkup =
-    mediaType === "image" && imageSource
+    item.voterGuideAttachment
+      ? renderVoterGuidePostCard(item.voterGuideAttachment)
+      : mediaType === "image" && imageSource
       ? `<img class="shared-feed-post__image" src="${escapeHtml(imageSource)}" alt="${escapeHtml(mediaItem.altText || item.previewTitle || item.caption || item.authorDisplayName)}" loading="${index < 2 ? "eager" : "lazy"}"${postMediaCropAttributes(mediaItem)} />`
       : hasVideoMedia
         ? `<video
@@ -66692,6 +66704,20 @@ function renderPostItem(item, index) {
       </div>
     </div>
   </article>`;
+}
+
+function renderVoterGuidePostCard(guide) {
+  const href = "/voter-guide?" + new URLSearchParams({
+    id: guide.publicId, revision: String(guide.revision),
+  });
+  return `<a class="shared-feed-voter-guide" href="${escapeHtml(href)}">
+    <img src="${escapeHtml(civicGuideCoverUrl)}" alt="">
+    <span class="shared-feed-voter-guide__copy">
+      <span>Voter guide</span>
+      <strong>${escapeHtml(guide.title)}</strong>
+      <span>${escapeHtml([guide.publisherName, "Revision " + guide.revision].filter(Boolean).join(" · "))}</span>
+    </span>
+  </a>`;
 }
 
 function renderEventItem(item, index) {
