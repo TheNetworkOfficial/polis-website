@@ -1075,6 +1075,7 @@ const deleteAccountDefineEnv = {
     process.env.CTA_APP_DEEP_LINK_BASE_URL || "",
   ),
   __POLIS_FILES_API_BASE_URL__: JSON.stringify(webAppApiBaseUrl),
+  __POLIS_CIVIC_API_BASE_URL__: JSON.stringify(webAppApiBaseUrl),
 };
 
 module.exports = {
@@ -1097,6 +1098,7 @@ module.exports = {
     deleteAccount: "./src/pages/delete-account/delete-account.js",
     textBankingReturn: "./src/pages/text-banking-return/text-banking-return.js",
     files: "./src/pages/files/files.js",
+    "voter-guide": "./src/pages/voter-guide/voter-guide.js",
     "shared-feed": "./src/pages/shared-feed/shared-feed.js",
     notFound: "./src/pages/404/404.js",
   },
@@ -1148,6 +1150,12 @@ module.exports = {
     ],
   },
   plugins: [
+    new HtmlWebpackPlugin({
+      template: "./src/pages/voter-guide/voter-guide.html",
+      filename: "voter-guide/index.html",
+      chunks: ["voter-guide"],
+      favicon: "./src/assets/images/polis/Polis.png",
+    }),
     new CleanWebpackPlugin(),
     new StaticTextAssetPlugin({
       sourcePath: path.resolve(__dirname, "src/_redirects"),

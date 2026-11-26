@@ -2,3 +2,4 @@
 /organizations/* /route-shells/organizations 200
 /workspace/* /route-shells/workspace 200
 /posts/* /route-shells/posts 200
+/voter-guide /voter-guide/index.html 200

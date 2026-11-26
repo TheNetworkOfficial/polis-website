@@ -64,6 +64,7 @@ const frontendRouteRewrites = [
   [/^\/cta-invite(?:\/.*)?$/u, "cta-invite/index.html"],
   [/^\/petitions(?:\/.*)?$/u, "petitions/index.html"],
   [/^\/election-day(?:\/.*)?$/u, "election-day/index.html"],
+  [/^\/voter-guide\/?$/u, "voter-guide/index.html"],
   [/^\/feed(?:\/.*)?$/u, "feed/index.html"],
   [/^\/posts(?:\/.*)?$/u, "posts/index.html"],
   [/^\/create(?:\/.*)?$/u, "create/index.html"],
