@@ -7439,6 +7439,15 @@ function navigateTo(path, { replace = false, exitWorkspace = false } = {}) {
     : normalizedPath.startsWith("/")
       ? normalizedPath
       : `/${normalizedPath}`;
+  const guideReturn = new URL(destination, window.location.origin);
+  if (
+    guideReturn.origin === window.location.origin &&
+    guideReturn.pathname === "/voter-guide"
+  ) {
+    if (replace) window.location.replace(guideReturn.href);
+    else window.location.assign(guideReturn.href);
+    return;
+  }
   const nextUrl = exitWorkspace
     ? destination
     : withWorkspaceNavigationScope(

@@ -1126,7 +1126,7 @@ module.exports = {
         },
       },
       {
-        test: /\.(png|jpg|gif|mp4|pdf|woff2)$/,
+        test: /\.(png|jpg|gif|webp|mp4|pdf|woff2)$/,
         type: "asset/resource",
         generator: {
           filename: "assets/[name][ext]",
