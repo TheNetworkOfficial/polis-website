@@ -15,6 +15,20 @@ import "./css/coalition-people.css";
 import "./css/coalition-missions.css";
 import "./css/coalition-field-work.css";
 import "./css/coalition-calendar.css";
+import "./css/event-ticket.css";
+import {
+  hasEventTicketing,
+  refundAllowed,
+  renderTicketCheckout,
+  ticketAction,
+  ticketCheckoutEndpoint,
+  ticketCheckoutError,
+  ticketFeeQuote,
+  ticketMoney,
+  ticketPriceCents,
+  trustedTicketCheckoutUrl,
+  trustedTicketPayoutUrl,
+} from "./scripts/eventTicketCheckout.mjs";
 import {
   workspaceNavigationScope,
   withWorkspaceNavigationScope,
@@ -6138,6 +6152,7 @@ const state = {
         saving: false,
         signupSaving: false,
         pendingPaymentReview: null,
+        ticketing: null,
         editorDraft: null,
         addressLookup: {
           query: "",
@@ -39594,10 +39609,15 @@ async function loadEventDetail(eventId, { refresh = false } = {}) {
   if (!normalizedEventId) {
     return;
   }
-  if (detail.loading) {
+  const actor = state.auth.user?.userId;
+  if (detail.loading && detail.request?.eventId === normalizedEventId &&
+      detail.request?.actor === actor) {
     return;
   }
-  if (refresh) {
+  const request = { eventId: normalizedEventId, actor };
+  detail.request = request;
+  const current = () => detail.request === request && state.auth.user?.userId === actor;
+  if (refresh || detail.item?.eventId !== normalizedEventId) {
     detail.item = null;
   }
   detail.loading = true;
@@ -39611,11 +39631,110 @@ async function loadEventDetail(eventId, { refresh = false } = {}) {
         auth: true,
       },
     );
+    if (!current()) return;
     detail.item = normalizeEvent(payload.event || payload);
+    if (eventRequiresPayment(detail.item)) {
+      await loadEventTickets(normalizedEventId);
+    }
   } catch (error) {
-    detail.error = normalizeString(error?.message) || "Event unavailable.";
+    if (current()) {
+      detail.error = normalizeString(error?.message) || "Event unavailable.";
+    }
   } finally {
-    detail.loading = false;
+    if (detail.request === request) {
+      detail.loading = false;
+      scheduleRender();
+    }
+  }
+}
+
+function eventTickets(eventId) {
+  const tickets = state.pages.events.detail.ticketing;
+  return tickets &&
+    tickets.eventId === eventId &&
+    tickets.actor === state.auth.user?.userId ? tickets : null;
+}
+
+async function loadEventTickets(eventId) {
+  const actor = state.auth.user?.userId;
+  if (!actor) return;
+  const detail = state.pages.events.detail;
+  const tickets = { eventId, actor, loaded: false, payload: null };
+  detail.ticketing = tickets;
+  scheduleRender();
+  try {
+    const payload = await fetchJson(ticketCheckoutEndpoint(eventId), { auth: true });
+    if (eventTickets(eventId) === tickets) tickets.payload = payload;
+  } catch (error) {
+    if (eventTickets(eventId) !== tickets) return;
+    if (error.status !== 404) {
+      tickets.error = ticketCheckoutError(error, "Couldn't load tickets. Try again.");
+    }
+  } finally {
+    tickets.loaded = true;
+    scheduleRender();
+  }
+}
+
+async function handleEventTicketAction(action, eventId) {
+  const tickets = eventTickets(eventId);
+  if (!tickets || !tickets.loaded || tickets.busy) return;
+  if (action === "reload") {
+    await loadEventTickets(eventId);
+    return;
+  }
+  if (action === "receipt" || action === "close-receipt") {
+    tickets.receipt = action === "receipt";
+    scheduleRender();
+    return;
+  }
+  if (action === "view") {
+    tickets.confirmation = false;
+    scheduleRender();
+    return;
+  }
+  if (action === "refund" || action === "cancel-refund") {
+    tickets.refundConfirm = action === "refund" && refundAllowed(tickets.payload);
+    scheduleRender();
+    return;
+  }
+  const operation = { checkout: "checkout", check: "confirm", "confirm-refund": "refund" }[action];
+  if (
+    !operation ||
+    (operation === "checkout" && !tickets.payload?.enabled) ||
+    (operation === "refund" &&
+      (!tickets.refundConfirm || !refundAllowed(tickets.payload)))
+  ) return;
+  tickets.busy = true;
+  tickets.error = "";
+  scheduleRender();
+  try {
+    const payload = await fetchJson(ticketCheckoutEndpoint(eventId, operation), {
+      auth: true,
+      method: "POST",
+      body: {},
+    });
+    if (eventTickets(eventId) !== tickets) return;
+    tickets.payload = payload;
+    tickets.refundConfirm = false;
+    if (operation === "confirm" && payload.order?.status === "paid") {
+      tickets.confirmation = true;
+    }
+    if (operation === "checkout" && payload.checkoutUrl) {
+      const url = trustedTicketCheckoutUrl(payload.checkoutUrl);
+      if (!url) throw new Error("ticketing_unavailable");
+      // A Checkout response may arrive after the user has left this event.
+      const path = window.location.pathname.replace(/\/$/u, "");
+      if (path === eventPaymentRoute(eventId) || path === eventSignupRoute(eventId)) {
+        window.location.assign(url);
+      }
+    }
+  } catch (error) {
+    if (eventTickets(eventId) === tickets) {
+      tickets.error = ticketCheckoutError(error, "Couldn't complete this step. Try again.");
+    }
+  } finally {
+    tickets.busy = false;
     scheduleRender();
   }
 }
@@ -39664,7 +39783,7 @@ function defaultEventEditorTimes(event = {}) {
 }
 
 function eventEditorKey(event = {}, mode = "create") {
-  return `${normalizeString(mode) || "create"}:${normalizeString(event.eventId)}`;
+  return `${state.auth.user?.userId || ""}:${normalizeString(mode) || "create"}:${normalizeString(event.eventId)}`;
 }
 
 function createEventEditorDraft(event = {}, mode = "create") {
@@ -39700,7 +39819,60 @@ function createEventEditorDraft(event = {}, mode = "create") {
       event.costAmount === null || event.costAmount === undefined
         ? ""
         : String(event.costAmount),
+    ticketConfiguration: event.raw?.ticketing || null,
+    ticketCapacity: String(event.raw?.ticketing?.capacity ?? ""),
+    ticketWorkspaceId: normalizeString(event.raw?.ticketing?.workspaceId) ||
+      (event.raw?.hostCoalitionId
+        ? `coalition:${event.raw.hostCoalitionId}`
+        : (event.hostUserId || state.auth.user?.userId)
+          ? `candidate:${event.hostUserId || state.auth.user?.userId}`
+          : ""),
+    ticketLegacy: mode === "edit" && eventRequiresPayment(event) && !event.raw?.ticketing,
   };
+}
+
+function eventEditorUsesTickets(draft) {
+  return !draft.isFree && !draft.ticketLegacy;
+}
+
+async function loadEventPayouts(draft, action = "") {
+  const actor = state.auth.user?.userId;
+  const workspace = draft.ticketWorkspaceId;
+  if (!actor || !workspace || draft.payoutLoading) return;
+  const path = `/api/event-ticketing/workspaces/${encodeURIComponent(workspace)}/payouts`;
+  const current = () => state.pages.events.detail.editorDraft === draft &&
+    state.auth.user?.userId === actor;
+  const popup = action === "connect" ? window.open("about:blank", "_blank") : null;
+  if (popup) popup.opener = null;
+  draft.payoutLoading = true;
+  draft.payoutError = "";
+  scheduleRender();
+  try {
+    const payout = await fetchJson(path + (action ? "/" + action : ""), action
+      ? { auth: true, method: "POST", body: {} }
+      : { auth: true });
+    if (!current()) {
+      popup?.close();
+      return;
+    }
+    if (action) {
+      const url = trustedTicketPayoutUrl(payout.url);
+      if (!url) throw new Error("Could not open Stripe payout setup.");
+      if (popup && !popup.closed) popup.location.replace(url);
+      else draft.payoutUrl = url;
+    } else {
+      draft.payoutUrl = "";
+      draft.ticketPayout = payout;
+    }
+  } catch (error) {
+    popup?.close();
+    if (current()) {
+      draft.payoutError = ticketCheckoutError(error, "Couldn't check payouts. Try again.");
+    }
+  } finally {
+    draft.payoutLoading = false;
+    scheduleRender();
+  }
 }
 
 function eventEditorDraft(event = {}, mode = "create") {
@@ -39720,7 +39892,7 @@ function updateEventEditorDraftField(name, value) {
   const detail = state.pages.events.detail;
   const routeKey = getCurrentRoute().routeKey;
   const mode = routeKey === ROUTE_KEY_MANAGE_EVENTS_EDIT ? "edit" : "create";
-  const draft = eventEditorDraft(detail.item || {}, mode);
+  const draft = eventEditorDraft(mode === "edit" ? detail.item || {} : {}, mode);
   const field = normalizeString(name);
   if (!field) {
     return draft;
@@ -39831,11 +40003,10 @@ function normalizeEventAddressDetails(raw = {}) {
 }
 
 function applyEventAddressDetails(details = {}, suggestion = null) {
+  const editing = getCurrentRoute().routeKey === ROUTE_KEY_MANAGE_EVENTS_EDIT;
   const draft = eventEditorDraft(
-    state.pages.events.detail.item || {},
-    getCurrentRoute().routeKey === ROUTE_KEY_MANAGE_EVENTS_EDIT
-      ? "edit"
-      : "create",
+    editing ? state.pages.events.detail.item || {} : {},
+    editing ? "edit" : "create",
   );
   const label =
     normalizeString(details.addressLine1) ||
@@ -39991,6 +40162,21 @@ function buildEventPayloadFromForm(formData) {
   if (!isFree && (!Number.isFinite(costAmount) || costAmount <= 0)) {
     throw new Error("Enter a valid event price.");
   }
+  const draft = state.pages.events.detail.editorDraft;
+  let ticketing;
+  if (draft && eventEditorUsesTickets(draft) && !isFree) {
+    const capacity = Number(formData.get("ticketCapacity"));
+    if (!Number.isSafeInteger(capacity) || capacity < 1) {
+      throw new Error("Enter a valid ticket capacity.");
+    }
+    if (ticketPriceCents(formData.get("costAmount")) === null) {
+      throw new Error("Enter a ticket price of at least $0.50.");
+    }
+    if (draft.ticketPayout?.status !== "verified" || !draft.ticketWorkspaceId) {
+      throw new Error("Verify payouts before turning on sales.");
+    }
+    ticketing = { workspaceId: draft.ticketWorkspaceId, capacity };
+  }
   return {
     title,
     imageUrl,
@@ -40007,6 +40193,7 @@ function buildEventPayloadFromForm(formData) {
     locationLng: lng,
     isFree,
     ...(isFree ? {} : { costAmount }),
+    ...(ticketing ? { ticketing } : {}),
     tags: normalizeString(formData.get("tags"))
       .split(",")
       .map((entry) => entry.trim())
@@ -64318,6 +64505,13 @@ async function loadCurrentRoute({ refresh = false } = {}) {
     } else {
       scheduleRender();
     }
+    if (routeKey === ROUTE_KEY_MANAGE_EVENTS_EDIT) {
+      const event = state.pages.events.detail.item;
+      if (event?.eventId === route.routeParams.eventId) {
+        const draft = eventEditorDraft(event, "edit");
+        if (eventEditorUsesTickets(draft)) await loadEventPayouts(draft);
+      }
+    }
     return;
   }
   if (routeKey === ROUTE_KEY_MANAGE_EVENTS) {
@@ -77780,23 +77974,6 @@ function eventPaymentReviewFor(event = {}) {
     return null;
   }
   return review;
-}
-
-function eventPaymentReviewName(review = {}) {
-  return [review.firstName, review.lastName]
-    .map(normalizeString)
-    .filter(Boolean)
-    .join(" ");
-}
-
-function eventContactOptions(event = {}) {
-  const raw = readObjectPayload(event.raw);
-  const socials = readObjectPayload(raw.socials);
-  return {
-    email: normalizeString(socials.email || raw.email || raw.contactEmail),
-    website: normalizeUrl(socials.website || raw.website || raw.url),
-    link: normalizeUrl(socials.link || socials.other || raw.link),
-  };
 }
 
 function renderCandidateDashboardEventCard(
@@ -100368,7 +100545,9 @@ function renderManageEventCard(event) {
       <div class="shared-manage-event-card__actions">
         <button class="shared-feed-chip shared-feed-chip--primary" data-action="navigate" data-route="${escapeHtml(eventDetailRoute(event))}">Open</button>
         <button class="shared-feed-chip" data-action="navigate" data-route="/manage-events/${escapeHtml(encodeURIComponent(event.eventId))}/edit">Edit</button>
-        <button class="shared-feed-chip" data-action="delete-event" data-event-id="${escapeHtml(event.eventId)}">Delete</button>
+        ${event.raw?.ticketing
+          ? `<a class="shared-feed-chip" href="${escapeHtml(buildDeepLinkOpenUrl("/manage-events"))}">Manage tickets in app</a>`
+          : `<button class="shared-feed-chip" data-action="delete-event" data-event-id="${escapeHtml(event.eventId)}">Delete</button>`}
       </div>
     </div>
   </article>`;
@@ -100561,6 +100740,41 @@ function refreshEventEditorPreviewFromDraft(draft) {
   if (checks) {
     checks.outerHTML = renderEventEditorReadiness(draft);
   }
+  const quote = editor.querySelector("[data-event-ticket-quote]");
+  if (quote) quote.innerHTML = renderEventTicketFeeQuote(draft);
+}
+
+function renderEventTicketFeeQuote(draft) {
+  const rate = draft.ticketPayout?.polisRateBps === 150 ? 150 : 250;
+  const quote = ticketFeeQuote(draft.costAmount, rate);
+  const rows = [
+    ["Buyer pays", quote?.cents],
+    ["Stripe processing · 2.9% + $0.30", quote ? -quote.stripe : null],
+    [`Polis service fee · ${rate / 100}%`, quote ? -quote.polis : null],
+    ["Estimated proceeds", quote?.proceeds],
+  ];
+  return `<strong>Per ticket</strong>
+    ${rows.map(([label, cents], index) => `<div class="event-ticket__row${index === 3 ? " event-ticket__proceeds" : ""}"><span>${escapeHtml(label)}</span><strong>${cents == null ? "—" : escapeHtml(ticketMoney(cents))}</strong></div>`).join("")}
+    <small>Stripe estimate for U.S. cards. Actual fees may vary.</small>`;
+}
+
+function renderEventTicketSetup(draft, pending) {
+  if (!eventEditorUsesTickets(draft)) return "";
+  const status = draft.ticketPayout?.status;
+  const verified = status === "verified";
+  const disabled = pending || draft.payoutLoading;
+  return `<section class="is-wide event-ticket__setup" aria-label="Paid tickets">
+    <label><span>Capacity</span><input name="ticketCapacity" type="number" inputmode="numeric" min="1" step="1" value="${escapeHtml(draft.ticketCapacity)}" data-event-editor-field="ticketCapacity" required${disabledAttr(pending)} /></label>
+    <div class="event-ticket__card" data-event-ticket-quote>${renderEventTicketFeeQuote(draft)}</div>
+    <div class="event-ticket__card">
+      <strong>${({ verified: "Payouts verified", pending: "Verification pending", unverified: "Connect payouts", ineligible: "Paid events unavailable" })[status] || "Payouts"}</strong>
+      ${draft.payoutError ? `<small role="alert">${escapeHtml(draft.payoutError)}</small>` : ""}
+      ${status === "ineligible" ? "<small>Approved U.S. workspaces only.</small>" : ""}
+      ${draft.payoutUrl ? `<a class="shared-feed-chip shared-feed-chip--primary" href="${escapeHtml(draft.payoutUrl)}" target="_blank" rel="noopener noreferrer">Continue to Stripe</a>` :
+        status === "unverified" ? `<button class="shared-feed-chip shared-feed-chip--primary" type="button" data-action="event-payout-connect"${disabledAttr(disabled)}>Continue to Stripe</button>` : ""}
+      ${!verified ? `<button class="shared-feed-chip" type="button" data-action="event-payout-check"${disabledAttr(disabled)}>${draft.payoutLoading ? "Checking payouts…" : "Check status"}</button>` : ""}
+    </div>
+  </section>`;
 }
 
 function renderEventEditorWorkspace(event = {}, mode = "create", detail) {
@@ -100599,8 +100813,9 @@ function renderEventEditorWorkspace(event = {}, mode = "create", detail) {
       <label><span>Email</span><input name="email" type="email" autocomplete="email" value="${escapeHtml(draft.email)}" required data-event-editor-field="email"${disabledAttr(pending)} /></label>
       <label><span>Website</span><input name="website" type="url" inputmode="url" value="${escapeHtml(draft.website)}" data-event-editor-field="website"${disabledAttr(pending)} /></label>
       <label><span>Other link</span><input name="link" type="url" inputmode="url" value="${escapeHtml(draft.link)}" data-event-editor-field="link"${disabledAttr(pending)} /></label>
-      <label class="shared-form__checkbox"><input type="checkbox" name="isFree" data-event-editor-field="isFree"${checkedAttr(draft.isFree)}${disabledAttr(pending)} /> Free event</label>
-      <label><span>Ticket price</span><input name="costAmount" inputmode="decimal" value="${escapeHtml(draft.costAmount)}" data-event-editor-field="costAmount"${disabledAttr(pending || draft.isFree)} /></label>
+      <label class="shared-form__checkbox"><input type="checkbox" name="isFree" data-event-editor-field="isFree"${checkedAttr(draft.isFree)}${disabledAttr(pending || !!draft.ticketConfiguration)} /> Free event</label>
+      <label><span>Ticket price (USD)</span><input name="costAmount" inputmode="decimal" value="${escapeHtml(draft.costAmount)}" data-event-editor-field="costAmount"${disabledAttr(pending || draft.isFree)}${draft.ticketConfiguration ? " readonly" : ""} /></label>
+      ${renderEventTicketSetup(draft, pending)}
       <div class="shared-card__actions is-wide">
         <button class="shared-feed-chip shared-feed-chip--primary" type="submit"${disabledAttr(pending)}>${pending ? "Saving..." : isEdit ? "Save event" : "Create event"}</button>
         <button class="shared-feed-chip" type="button" data-action="navigate" data-route="${escapeHtml(cancelRoute)}"${disabledAttr(pending)}>Cancel</button>
@@ -100691,6 +100906,7 @@ function renderEventTransportSignupControl(event, pending, review = null) {
 
 function renderEventAttendancePanel(event) {
   const signupRoute = eventSignupRoute(event);
+  const ticketButton = renderEventTicketButton(event);
   return `<article class="shared-event-panel shared-event-attendance-panel">
     <div class="shared-event-panel__header">
       <div>
@@ -100708,9 +100924,9 @@ function renderEventAttendancePanel(event) {
     ${renderEventStats(event)}
     <div class="shared-card__actions">
       ${
-        event.isAttending
+        ticketButton || (event.isAttending
           ? `<button class="shared-feed-chip shared-feed-chip--primary" type="button" data-action="event-attend" data-event-id="${escapeHtml(event.eventId)}">Cancel RSVP</button>`
-          : `<button class="shared-feed-chip shared-feed-chip--primary" type="button" data-action="navigate" data-route="${escapeHtml(signupRoute)}">${eventRequiresPayment(event) ? "Continue" : "Sign up"}</button>`
+          : `<button class="shared-feed-chip shared-feed-chip--primary" type="button" data-action="navigate" data-route="${escapeHtml(signupRoute)}">${eventRequiresPayment(event) ? "Continue" : "Sign up"}</button>`)
       }
       <button class="shared-feed-chip" type="button" data-action="event-interest" data-event-id="${escapeHtml(event.eventId)}">${event.isInterested ? "Interested" : "Interested?"}</button>
     </div>
@@ -100721,6 +100937,10 @@ function renderEventSignupPanel(event) {
   const detail = state.pages.events.detail;
   const pending = detail.signupSaving === true;
   const paid = eventRequiresPayment(event);
+  const tickets = eventTickets(event.eventId);
+  if (paid && (!tickets?.loaded || tickets.error || hasEventTicketing(tickets.payload))) {
+    return renderEventPaymentPanel(event);
+  }
   const paymentReview = paid ? eventPaymentReviewFor(event) : null;
   if (event.isAttending) {
     return `<article class="shared-event-panel shared-event-signup-panel">
@@ -100773,173 +100993,23 @@ function renderEventSignupPanel(event) {
   </article>`;
 }
 
-function renderEventPaymentSummary(event, review) {
-  const attendeeName = eventPaymentReviewName(review || {});
-  const transportValue =
-    event.transportEnabled === true
-      ? review
-        ? review.transportOptIn
-          ? "Requested"
-          : "Not requested"
-        : eventTransportLabel(event)
-      : "None";
-  const rows = [
-    ["Amount", eventCostLabel(event)],
-    ["Attendee", attendeeName || "Return to signup"],
-    ["Date", formatAbsoluteDateTime(event.startAt) || "Date pending"],
-    ["Host", event.hostDisplayName || "Host"],
-    ["Transportation", transportValue],
-  ];
-  return `<div class="shared-event-payment-summary">
-    ${rows.map(([label, value]) => `<div><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join("")}
-  </div>`;
-}
-
-function renderEventPaymentChecklistItem({ icon, title, copy, status }) {
-  return `<div class="shared-event-payment-check ${escapeHtml(status || "")}">
-    <span>${renderIcon(icon)}</span>
-    <div>
-      <strong>${escapeHtml(title)}</strong>
-      <small>${escapeHtml(copy)}</small>
-    </div>
-  </div>`;
-}
-
-function renderEventPaymentChecklist(event, review) {
-  const attendeeName = eventPaymentReviewName(review || {});
-  const hasReview = Boolean(review);
-  const hasAttendeeDetails = Boolean(
-    attendeeName && normalizeString(review?.address),
-  );
-  const hasEligibility = Boolean(review?.isCitizen && review?.isOwnFunds);
-  const items = [
-    {
-      icon: hasAttendeeDetails ? "check" : "edit",
-      title: "Attendee details",
-      status: hasAttendeeDetails ? "is-ready" : "is-pending",
-      copy: hasAttendeeDetails
-        ? `${attendeeName} is ready for checkout review.`
-        : "Return to signup to enter attendee name and contribution address.",
-    },
-    {
-      icon: hasEligibility ? "shield" : "lock",
-      title: "Contribution acknowledgements",
-      status: hasEligibility ? "is-ready" : "is-pending",
-      copy: hasEligibility
-        ? "Citizenship and own-funds confirmations are checked."
-        : "Required paid-event confirmations still need to be checked.",
-    },
-    {
-      icon: "payments",
-      title: "Payment",
-      status: "is-blocked",
-      copy: "Secure web checkout is not connected for paid event signup yet.",
-    },
-    {
-      icon: "calendar",
-      title: "RSVP",
-      status: "is-blocked",
-      copy: "No attendance has been recorded. RSVP only happens after payment succeeds.",
-    },
-  ];
-  if (event.transportEnabled === true) {
-    items.push({
-      icon: review?.transportOptIn ? "check" : "calendar",
-      title: "Transportation",
-      status: review?.transportOptIn ? "is-ready" : "is-pending",
-      copy: hasReview
-        ? review.transportOptIn
-          ? "Transportation was requested; pickup details may still change."
-          : "Transportation was not requested for this signup."
-        : `${eventTransportLabel(event)} from the signup form.`,
-    });
-  }
-  return `<div class="shared-event-payment-checklist">${items.map(renderEventPaymentChecklistItem).join("")}</div>`;
-}
-
-function renderEventPaymentContactControls(event) {
-  const contact = eventContactOptions(event);
-  const controls = [];
-  if (contact.email) {
-    controls.push(
-      `<a class="shared-feed-chip" href="mailto:${escapeHtml(contact.email)}">${renderIcon("mail")} Email host</a>`,
-    );
-  }
-  if (contact.website) {
-    controls.push(
-      `<a class="shared-feed-chip" href="${escapeHtml(contact.website)}" target="_blank" rel="noopener noreferrer">${renderIcon("share")} Host website</a>`,
-    );
-  }
-  if (contact.link && contact.link !== contact.website) {
-    controls.push(
-      `<a class="shared-feed-chip" href="${escapeHtml(contact.link)}" target="_blank" rel="noopener noreferrer">${renderIcon("share")} Event link</a>`,
-    );
-  }
-  return controls.join("");
-}
-
-function renderEventPaymentAction(icon, title, copy, controls) {
-  return `<div class="shared-event-payment-action">
-    <span>${renderIcon(icon)}</span>
-    <div>
-      <strong>${escapeHtml(title)}</strong>
-      <small>${escapeHtml(copy)}</small>
-      <div class="shared-event-payment-action__controls">${controls}</div>
-    </div>
-  </div>`;
+function renderEventTicketButton(event) {
+  const tickets = eventTickets(event.eventId);
+  if (!hasEventTicketing(tickets?.payload)) return "";
+  const label = ticketAction(tickets.payload);
+  const unavailable = ["Sold out", "Event cancelled", "Sales closed"].includes(label);
+  return `<button class="shared-feed-chip shared-feed-chip--primary" type="button" data-action="navigate" data-route="${escapeHtml(eventPaymentRoute(event))}"${disabledAttr(unavailable)}>${escapeHtml(label)}</button>`;
 }
 
 function renderEventPaymentPanel(event) {
-  const review = eventPaymentReviewFor(event);
-  const contactControls = renderEventPaymentContactControls(event);
-  return `<article class="shared-event-panel shared-event-payment-panel">
-    <div class="shared-event-panel__header">
-      <div>
-        <p class="shared-page__eyebrow">Payment review</p>
-        <h2>Checkout still needs web setup</h2>
-        <p>Paid event signups require a successful checkout before attendance is recorded. This route keeps the web flow honest while the secure payment step is not connected.</p>
-      </div>
-      <strong>${escapeHtml(eventCostLabel(event))}</strong>
-    </div>
-    <div class="shared-event-payment-status">
-      <span>${renderIcon("lock")}</span>
-      <div>
-        <strong>Checkout unavailable</strong>
-        <small>${review ? "Your signup details are ready to review, but no payment or RSVP has been submitted." : "This direct visit has no signup details attached yet."}</small>
-      </div>
-    </div>
-    ${renderEventPaymentSummary(event, review)}
-    ${renderEventPaymentChecklist(event, review)}
-    <div class="shared-event-payment-note">
-      <strong>No RSVP has been recorded.</strong>
-      <span>When event checkout is enabled, payment will complete before Polis adds you to the attendee list.</span>
-    </div>
-    <div class="shared-event-payment-actions">
-      ${renderEventPaymentAction(
-        "edit",
-        review ? "Change signup details" : "Enter signup details",
-        review
-          ? "Go back with your attendee, acknowledgement, and transport choices prefilled."
-          : "Start from the paid-event signup form before checkout can continue.",
-        `<button class="shared-feed-chip shared-feed-chip--primary" type="button" data-action="navigate" data-route="${escapeHtml(eventSignupRoute(event))}">${review ? "Edit signup" : "Start signup"}</button>`,
-      )}
-      ${renderEventPaymentAction(
-        "phone",
-        "Open the app route",
-        "Use the installed Polis app for app-only testing or to check whether this event has newer mobile payment instructions.",
-        `<button class="shared-feed-chip" type="button" data-action="open-app-shell">Open app</button>`,
-      )}
-      ${renderEventPaymentAction(
-        contactControls ? "mail" : "calendar",
-        contactControls ? "Host instructions" : "Event details",
-        contactControls
-          ? "Use the organizer contact details attached to this event."
-          : "Return to the public event page for location, host, and attendance context.",
-        contactControls ||
-          `<button class="shared-feed-chip" type="button" data-action="navigate" data-route="${escapeHtml(eventDetailRoute(event))}">Event details</button>`,
-      )}
-    </div>
-  </article>`;
+  return renderTicketCheckout({
+    state: eventTickets(event.eventId) || { loaded: true },
+    event,
+    escape: escapeHtml,
+    icon: renderIcon,
+    disabled: disabledAttr,
+    eventPath: eventDetailRoute(event),
+  });
 }
 
 function renderEventDetailAside(event, routeKey) {
@@ -100978,11 +101048,11 @@ function renderEventDetailPage() {
     return `<section class="shared-page">${renderTopChrome()}<div class="shared-page__content"><div class="shared-page__error">${escapeHtml(detail.error || "Event unavailable.")}</div></div></section>`;
   }
   const editorOpen = isCreateRoute || isEditRoute;
-  const headerAttendanceButton = formEvent.isAttending
+  const headerAttendanceButton = renderEventTicketButton(formEvent) || (formEvent.isAttending
     ? `<button class="shared-feed-chip shared-feed-chip--primary" data-action="event-attend" data-event-id="${escapeHtml(formEvent.eventId)}">Going</button>`
     : eventRequiresPayment(formEvent)
       ? `<button class="shared-feed-chip shared-feed-chip--primary" type="button" data-action="navigate" data-route="${escapeHtml(eventSignupRoute(formEvent))}">Continue</button>`
-      : `<button class="shared-feed-chip shared-feed-chip--primary" data-action="event-attend" data-event-id="${escapeHtml(formEvent.eventId)}">RSVP</button>`;
+      : `<button class="shared-feed-chip shared-feed-chip--primary" data-action="event-attend" data-event-id="${escapeHtml(formEvent.eventId)}">RSVP</button>`);
   return `<section class="shared-page">
     ${renderTopChrome()}
     <div class="shared-page__content">
@@ -100996,7 +101066,7 @@ function renderEventDetailPage() {
           <p>${escapeHtml(formEvent.description || "Manage event details, attendance, and the web detail page here.")}</p>
         </div>
         ${
-          !isCreateRoute && !isEditRoute
+          !isCreateRoute && !isEditRoute && !isSignupRoute && !isPaymentRoute
             ? `<div class="shared-card__actions">
                 ${headerAttendanceButton}
                 <button class="shared-feed-chip" data-action="event-interest" data-event-id="${escapeHtml(formEvent.eventId)}">${formEvent.isInterested ? "Interested" : "Interested?"}</button>
@@ -133918,6 +133988,20 @@ async function handleRootClick(event) {
     return;
   }
 
+  if (action === "event-payout-connect" || action === "event-payout-check") {
+    const draft = state.pages.events.detail.editorDraft;
+    if (draft && eventEditorUsesTickets(draft)) {
+      await loadEventPayouts(draft, action.endsWith("-connect") ? "connect" : "");
+    }
+    return;
+  }
+
+  if (action.startsWith("event-ticket-")) {
+    const eventId = normalizeString(target.getAttribute("data-event-id"));
+    await handleEventTicketAction(action.slice("event-ticket-".length), eventId);
+    return;
+  }
+
   if (action === "event-attend") {
     const eventId = normalizeString(target.getAttribute("data-event-id"));
     const eventItem =
@@ -133929,6 +134013,10 @@ async function handleRootClick(event) {
           state.pages.events.manage.items.find(
             (entry) => entry.eventId === eventId,
           );
+    if (hasEventTicketing(eventTickets(eventId)?.payload)) {
+      navigateWithAuthGate(eventPaymentRoute(eventId));
+      return;
+    }
     if (eventItem?.isAttending !== true) {
       navigateWithAuthGate(eventSignupRoute(eventId));
       return;
@@ -136623,6 +136711,8 @@ function handleRootChange(event) {
         costInput.disabled = draft.isFree;
       }
       refreshEventEditorPreviewFromDraft(draft);
+      scheduleRender();
+      if (eventEditorUsesTickets(draft)) void loadEventPayouts(draft);
     } else if (fieldName) {
       const draft = updateEventEditorDraftField(
         fieldName,

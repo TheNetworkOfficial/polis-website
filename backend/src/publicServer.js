@@ -40,6 +40,7 @@ const frontendRouteRewrites = [
   [/^\/social-return(?:\/.*)?$/u, "social-return/index.html"],
   [/^\/oauth\/complete(?:\/.*)?$/u, "oauth/complete/index.html"],
   [/^\/calendar-return(?:\/.*)?$/u, "calendar-return/index.html"],
+  [/^\/event-ticket-return\/?$/u, "event-ticket-return/index.html"],
   [
     /^\/text-banking\/(?:billing(?:\/success)?|registration-payment(?:\/success)?)\/?$/u,
     "text-banking/index.html",

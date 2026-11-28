@@ -1026,6 +1026,7 @@ const sharedAppRouteRewrites = [
 ].map(([from, to]) => ({ from, to }));
 
 const publicPageRouteRewrites = [
+  [/^\/event-ticket-return\/?$/u, "/event-ticket-return/index.html"],
   [/^\/header\/?$/u, "/header.html"],
   [/^\/footer\/?$/u, "/footer.html"],
   [/^\/features\/?$/u, "/features.html"],
@@ -1076,6 +1077,12 @@ const deleteAccountDefineEnv = {
   ),
   __POLIS_FILES_API_BASE_URL__: JSON.stringify(webAppApiBaseUrl),
   __POLIS_CIVIC_API_BASE_URL__: JSON.stringify(webAppApiBaseUrl),
+  __TICKET_APP_URL_SCHEME__: JSON.stringify(
+    process.env.MOBILE_APP_URL_SCHEME ||
+      process.env.APP_URL_SCHEME ||
+      process.env.STRIPE_RETURN_URL_SCHEME ||
+      "myapp",
+  ),
 };
 
 module.exports = {
@@ -1097,6 +1104,7 @@ module.exports = {
     childSafety: "./src/pages/child-safety/child-safety.js",
     deleteAccount: "./src/pages/delete-account/delete-account.js",
     textBankingReturn: "./src/pages/text-banking-return/text-banking-return.js",
+    eventTicketReturn: "./src/pages/event-ticket-return/event-ticket-return.js",
     files: "./src/pages/files/files.js",
     "voter-guide": "./src/pages/voter-guide/voter-guide.js",
     "shared-feed": "./src/pages/shared-feed/shared-feed.js",
@@ -1287,6 +1295,13 @@ module.exports = {
       template: "./src/pages/text-banking-return/text-banking-return.html",
       filename: "text-banking/index.html",
       chunks: ["textBankingReturn"],
+      publicPath: "/",
+      favicon: "./src/assets/images/polis/Polis.png",
+    }),
+    new HtmlWebpackPlugin({
+      template: "./src/pages/event-ticket-return/event-ticket-return.html",
+      filename: "event-ticket-return/index.html",
+      chunks: ["eventTicketReturn"],
       publicPath: "/",
       favicon: "./src/assets/images/polis/Polis.png",
     }),

@@ -26,6 +26,10 @@ test("Cloudflare Pages rewrites dynamic Files and Governance routes", () => {
     "/organizations/* /route-shells/organizations 200",
     "/workspace/* /route-shells/workspace 200",
     "/posts/* /route-shells/posts 200",
+    "/voter-guide /voter-guide/index.html 200",
+    "/event-ticket-return /event-ticket-return/index.html 200",
+    "/events/* /events/index.html 200",
+    "/manage-events/* /manage-events/index.html 200",
   ]);
 
   const emittedHtml = new Set(
@@ -38,6 +42,7 @@ test("Cloudflare Pages rewrites dynamic Files and Governance routes", () => {
   assert.ok(emittedHtml.has("route-shells/workspace.html"));
   assert.ok(emittedHtml.has("workspace/index.html"));
   assert.ok(emittedHtml.has("route-shells/posts.html"));
+  assert.ok(emittedHtml.has("event-ticket-return/index.html"));
 });
 
 test("Node and Lightsail route Files and organization Governance shells", () => {
