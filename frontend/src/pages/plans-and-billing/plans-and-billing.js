@@ -1,0 +1,452 @@
+/* global __POLIS_CIVIC_API_BASE_URL__, __POLIS_COMMERCE_REVIEW__, __COGNITO_REGION__, __COGNITO_APP_CLIENT_ID__, __COGNITO_DOMAIN__, __COGNITO_REDIRECT_URI__, __COGNITO_SCOPES__, __TICKET_APP_URL_SCHEME__ */
+import "../../css/polis-design-system.css";
+import "./css/plans-and-billing.css";
+import {
+  buildAuthorizedHeaders,
+  getAuthenticatedUser,
+  getStoredSharedFeedSession,
+  hasHostedSignInConfig,
+  restoreSharedFeedSession,
+  setSharedFeedPostAuthPath,
+  startHostedSignIn,
+} from "../shared-feed/scripts/sharedFeedAuth.js";
+
+const elements = Object.fromEntries(
+  [
+    "title",
+    "summary",
+    "icon",
+    "name",
+    "account",
+    "provider",
+    "price",
+    "period",
+    "terms",
+    "payer",
+    "authorization",
+    "authorized",
+    "consent",
+    "status",
+    "checkout",
+    "sign-in",
+    "actions",
+    "primary",
+    "cancel",
+    "app",
+  ].map((id) => [id, document.getElementById(`plan-${id}`)]),
+);
+const query = new URLSearchParams(window.location.search);
+const rawCampaign = query.get("campaign");
+const campaign = /^[\w-]{1,160}$/u.test(rawCampaign || "") ? rawCampaign : null;
+const returned = query.get("checkout") === "return";
+const route = new URL("/plans-and-billing", window.location.origin);
+if (campaign) route.searchParams.set("campaign", campaign);
+if (returned) route.searchParams.set("checkout", "return");
+window.history.replaceState(null, "", route);
+const checkoutPath = campaign
+  ? `/boost/campaigns/${encodeURIComponent(campaign)}`
+  : "/premium";
+const intentKey = `polisCommerceIntent.v1:${checkoutPath}`;
+const auth = {
+  region: __COGNITO_REGION__,
+  clientId: __COGNITO_APP_CLIENT_ID__,
+  domain: __COGNITO_DOMAIN__,
+  redirectUri:
+    __COGNITO_REDIRECT_URI__ || new URL("/feed", window.location.origin).href,
+  scopes: __COGNITO_SCOPES__,
+};
+let actor;
+let actorName;
+let checkout;
+let busy = false;
+let stripePromise;
+let primaryAction;
+
+const theme = window.matchMedia("(prefers-color-scheme: light)");
+function applyTheme() {
+  document.documentElement.dataset.polisThemeResolved = theme.matches
+    ? "light"
+    : "dark";
+}
+theme.addEventListener("change", applyTheme);
+applyTheme();
+
+function reviewOrigin(value) {
+  try {
+    const url = new URL(value);
+    const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    return (
+      !url.username &&
+      !url.password &&
+      !url.hash &&
+      !url.search &&
+      ((local && ["https:", "http:"].includes(url.protocol)) ||
+        (url.protocol === "https:" && url.hostname.endsWith(".test")))
+    );
+  } catch {
+    return false;
+  }
+}
+const apiBase = __POLIS_CIVIC_API_BASE_URL__.replace(/\/$/u, "");
+const authUser = (session) => getAuthenticatedUser(session)?.userId;
+const currentActor = () => authUser(getStoredSharedFeedSession());
+const money = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+});
+
+function checkoutIntent() {
+  try {
+    return JSON.parse(window.sessionStorage.getItem(intentKey));
+  } catch {
+    return null;
+  }
+}
+
+function checkoutRequestId() {
+  const previous = checkoutIntent();
+  if (previous?.actor === actor && previous.requestId)
+    return previous.requestId;
+  const requestId = crypto.randomUUID();
+  window.sessionStorage.setItem(
+    intentKey,
+    JSON.stringify({ actor, requestId }),
+  );
+  return requestId;
+}
+
+async function callApi(path, body) {
+  const session = await restoreSharedFeedSession(auth, {
+    clearOnFailure: false,
+  });
+  if (!actor || authUser(session) !== actor || currentActor() !== actor) {
+    throw new Error("sign_in_required");
+  }
+  const response = await fetch(`${apiBase}/api/commerce${path}`, {
+    method: body === undefined ? "GET" : "POST",
+    headers: buildAuthorizedHeaders(session, {
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      "X-Polis-Expected-Actor": actor,
+    }),
+    body: body === undefined ? undefined : JSON.stringify(body),
+    cache: "no-store",
+    credentials: "omit",
+    redirect: "error",
+  });
+  if (currentActor() !== actor || response.status === 401)
+    throw new Error("sign_in_required");
+  const data = await response.json();
+  if (currentActor() !== actor) throw new Error("sign_in_required");
+  if (!response.ok) {
+    throw new Error(
+      data.error === "checkout_expired"
+        ? "checkout_expired"
+        : "billing_unavailable",
+    );
+  }
+  return data;
+}
+
+function showStatus(message) {
+  elements.status.textContent = message;
+  elements.status.hidden = !message;
+}
+
+function showAction(label, action) {
+  elements.actions.hidden = !label;
+  elements.primary.hidden = !label;
+  elements.primary.textContent = label || "";
+  primaryAction = action;
+  updateAction();
+}
+
+function updateAction() {
+  elements.primary.disabled =
+    busy ||
+    (campaign && primaryAction === openCheckout && !elements.consent.checked);
+}
+
+function showSignIn(wrongAccount = false) {
+  checkout?.destroy();
+  checkout = null;
+  showStatus(
+    wrongAccount
+      ? "Sign in with the Polis account used to open checkout."
+      : "Sign in to view your plans and billing.",
+  );
+  elements.summary.hidden = true;
+  elements.checkout.hidden = true;
+  elements.authorization.hidden = true;
+  elements.authorized.hidden = true;
+  elements.cancel.hidden = true;
+  elements.app.hidden = true;
+  elements["sign-in"].hidden = false;
+  showAction(null);
+}
+
+elements["sign-in"].addEventListener("click", async (event) => {
+  const postAuthPath = route.pathname + route.search;
+  if (!hasHostedSignInConfig(auth)) {
+    setSharedFeedPostAuthPath(postAuthPath);
+    return;
+  }
+  event.preventDefault();
+  try {
+    await startHostedSignIn(auth, { postAuthPath });
+  } catch {
+    showStatus("Could not start Polis sign-in. Try again.");
+  }
+});
+
+function loadStripe() {
+  if (!stripePromise) {
+    stripePromise = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "https://js.stripe.com/v3/";
+      script.onload = () =>
+        window.Stripe
+          ? resolve(window.Stripe)
+          : reject(new Error("billing_unavailable"));
+      script.onerror = () => reject(new Error("billing_unavailable"));
+      document.head.append(script);
+    }).catch((error) => {
+      stripePromise = null;
+      throw error;
+    });
+  }
+  return stripePromise;
+}
+
+async function openCheckout() {
+  if (campaign && !elements.consent.checked) return;
+  const setup = await callApi(`${checkoutPath}/checkout`, {
+    requestId: checkoutRequestId(),
+    ...(campaign ? { dailyConsent: true } : {}),
+  });
+  if (
+    !setup.publishableKey?.startsWith("pk_test_") ||
+    typeof setup.clientSecret !== "string" ||
+    !setup.clientSecret
+  ) {
+    throw new Error("billing_unavailable");
+  }
+  const Stripe = await loadStripe();
+  if (currentActor() !== actor) throw new Error("sign_in_required");
+  const component = await Stripe(setup.publishableKey).initEmbeddedCheckout({
+    clientSecret: setup.clientSecret,
+  });
+  if (currentActor() !== actor) {
+    component.destroy();
+    throw new Error("sign_in_required");
+  }
+  elements.authorization.before(elements.checkout);
+  elements.checkout.hidden = false;
+  try {
+    component.mount(elements.checkout);
+  } catch (error) {
+    component.destroy();
+    elements.checkout.hidden = true;
+    throw error;
+  }
+  checkout = component;
+  elements.icon.hidden = true;
+  elements.summary.classList.add("plans__summary--checkout");
+  elements.provider.hidden = false;
+  elements.title.textContent = "Checkout";
+  elements.consent.disabled = true;
+  showStatus("");
+  showAction(null);
+  elements.actions.hidden = false;
+  elements.cancel.hidden = false;
+  elements.checkout.focus({ preventScroll: true });
+}
+
+async function openPortal() {
+  const { url: raw } = await callApi("/premium/portal", {});
+  const url = new URL(raw);
+  if (
+    url.origin !== "https://billing.stripe.com" ||
+    url.username ||
+    url.password
+  )
+    throw new Error("billing_unavailable");
+  window.location.assign(url.href);
+}
+
+async function refresh({ reconcile = false } = {}) {
+  const data = await callApi(
+    checkoutPath + (reconcile ? "/reconcile" : ""),
+    reconcile ? {} : undefined,
+  );
+  elements.summary.hidden = false;
+  elements["sign-in"].hidden = true;
+  elements.provider.hidden = true;
+  elements.icon.hidden = Boolean(campaign);
+  elements.summary.classList.toggle(
+    "plans__summary--checkout",
+    Boolean(campaign),
+  );
+  elements.consent.disabled = false;
+  elements.authorization.hidden = true;
+  elements.authorized.hidden = true;
+  if (campaign) {
+    const record = data.campaign || data;
+    const cents = record.dailyBudgetCents ?? record.dailyCents;
+    const quoteAvailable =
+      Number.isSafeInteger(cents) &&
+      cents >= 100 &&
+      cents <= 100000 &&
+      Number.isSafeInteger(record.days) &&
+      record.days > 0 &&
+      Number.isSafeInteger(record.maxTotalCents) &&
+      record.maxTotalCents === cents * record.days &&
+      typeof record.entityName === "string" &&
+      record.entityName.trim().length > 0;
+    elements.title.textContent = returned
+      ? "Payment authorization"
+      : "Checkout";
+    elements.icon.textContent = "↗";
+    elements.name.textContent = "Boost a Post";
+    elements.account.textContent = quoteAvailable ? record.entityName : "";
+    elements.account.hidden = !quoteAvailable;
+    elements.payer.textContent = elements.account.textContent;
+    elements.price.textContent = quoteAvailable
+      ? money.format(cents / 100)
+      : "";
+    elements.period.textContent = quoteAvailable ? " / day max" : "";
+    elements.terms.textContent = quoteAvailable
+      ? `${record.days} ${record.days === 1 ? "day" : "days"} · Up to ${money.format(record.maxTotalCents / 100)}`
+      : "";
+    elements.terms.hidden = !quoteAvailable;
+    if (returned) {
+      if (record.paymentAuthorized) {
+        elements.title.textContent = "Boost a Post";
+        elements.summary.hidden = true;
+        elements.authorized.hidden = false;
+        showStatus("");
+        showAction(null);
+      } else {
+        showStatus("Waiting for Stripe to confirm authorization.");
+        showAction("Check authorization", () => refresh({ reconcile: true }));
+      }
+    } else if (data.checkoutAvailable === true && quoteAvailable) {
+      elements.authorization.hidden = false;
+      showStatus("");
+      showAction("Continue to Stripe", openCheckout);
+    } else {
+      showStatus("Checkout is unavailable for this boost.");
+      showAction(null);
+    }
+  } else {
+    const plan = data.entitlement || data;
+    const quoteAvailable =
+      Number.isSafeInteger(plan.planPriceCents) && plan.planPriceCents > 0;
+    const displayPrice = quoteAvailable
+      ? plan.planPriceCents
+      : plan.available === false
+        ? 999
+        : null;
+    elements.account.textContent = actorName;
+    elements.account.hidden = !actorName;
+    elements.price.textContent =
+      displayPrice != null ? money.format(displayPrice / 100) : "";
+    elements.period.textContent = displayPrice != null ? " / month" : "";
+    if (plan.active) {
+      elements.title.textContent = "Manage subscription";
+      showStatus(
+        plan.cancelAtPeriodEnd
+          ? "Active through the current billing period."
+          : "Personal Premium is active.",
+      );
+      showAction("Manage billing", openPortal);
+    } else if (reconcile && plan.available) {
+      elements.title.textContent = "Confirming payment";
+      showStatus("Checking your subscription with Stripe.");
+      showAction("Check payment", () => refresh({ reconcile: true }));
+    } else {
+      elements.title.textContent = "Plans and billing";
+      showStatus(
+        plan.available && quoteAvailable
+          ? "Renews monthly. Cancel anytime."
+          : "Purchases unavailable here.",
+      );
+      showAction(
+        plan.available && quoteAvailable ? "Continue to Stripe" : null,
+        openCheckout,
+      );
+    }
+  }
+  const scheme = __TICKET_APP_URL_SCHEME__;
+  if (
+    returned &&
+    /^[a-z][a-z0-9+.-]*$/u.test(scheme) &&
+    !["http", "https", "javascript", "data"].includes(scheme)
+  ) {
+    const deepLink = new URL(`${scheme}://commerce-return`);
+    if (campaign) deepLink.searchParams.set("campaign", campaign);
+    elements.app.href = deepLink.href;
+    elements.app.textContent = elements.authorized.hidden
+      ? "Open Polis"
+      : "Back to boost";
+    elements.app.hidden = false;
+    elements.actions.hidden = false;
+  }
+}
+
+async function attempt(action) {
+  if (!action || busy) return;
+  busy = true;
+  elements.primary.disabled = true;
+  try {
+    await action();
+  } catch (error) {
+    if (error.message === "sign_in_required") {
+      showSignIn(Boolean(returned && checkoutIntent()?.actor));
+    } else if (error.message === "checkout_expired") {
+      window.sessionStorage.removeItem(intentKey);
+      showStatus("Checkout expired. Continue to open a new checkout.");
+    } else showStatus("Could not load billing. Try again.");
+  } finally {
+    busy = false;
+    updateAction();
+  }
+}
+
+elements.primary.addEventListener("click", () => attempt(primaryAction));
+elements.consent.addEventListener("change", updateAction);
+elements.cancel.addEventListener("click", () => {
+  checkout?.destroy();
+  checkout = null;
+  elements.checkout.hidden = true;
+  elements.cancel.hidden = true;
+  elements.provider.hidden = true;
+  attempt(() => refresh());
+});
+window.addEventListener("storage", () => {
+  if (actor && currentActor() !== actor)
+    showSignIn(Boolean(returned && checkoutIntent()?.actor));
+});
+
+attempt(async () => {
+  if (
+    !__POLIS_COMMERCE_REVIEW__ ||
+    !reviewOrigin(apiBase) ||
+    !reviewOrigin(location.origin) ||
+    (query.has("campaign") && !campaign)
+  ) {
+    showStatus("Purchases unavailable here.");
+    return;
+  }
+  const viewer = getAuthenticatedUser(
+    await restoreSharedFeedSession(auth, { clearOnFailure: false }),
+  );
+  actor = viewer?.userId;
+  actorName =
+    viewer?.displayName === actor
+      ? viewer?.username || ""
+      : viewer?.displayName || viewer?.username || "";
+  if (!actor) return showSignIn();
+  const owner = returned && checkoutIntent()?.actor;
+  if (owner && owner !== actor) return showSignIn(true);
+  await refresh({ reconcile: returned });
+});

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="referrer" content="no-referrer" />
+    <!-- POLIS_COMMERCE_CSP -->
+    <title>Plans and billing | Polis</title>
+  </head>
+  <body>
+    <main class="plans" aria-labelledby="plan-title">
+      <header class="plans__header">
+        <a href="/feed" aria-label="Back to Polis">←</a>
+        <h1 id="plan-title">Plans and billing</h1>
+      </header>
+      <div class="plans__body">
+        <section class="plans__summary" id="plan-summary" hidden>
+          <span class="plans__icon" aria-hidden="true" id="plan-icon">◇</span>
+          <div>
+            <p class="plans__provider" id="plan-provider" hidden>
+              Stripe Checkout
+            </p>
+            <h2 id="plan-name">Personal Premium</h2>
+            <p class="plans__detail" id="plan-account" hidden></p>
+            <p>
+              <strong id="plan-price"></strong><span id="plan-period"></span>
+            </p>
+            <p class="plans__detail" id="plan-terms" hidden></p>
+          </div>
+        </section>
+        <p id="plan-status" role="status">Loading…</p>
+        <section
+          class="plans__success"
+          id="plan-authorized"
+          role="status"
+          hidden
+        >
+          <span aria-hidden="true"><i>✓</i></span>
+          <h2>Daily charges authorized</h2>
+          <p>No charge today.</p>
+        </section>
+        <section class="plans__authorization" id="plan-authorization" hidden>
+          <h2>Payer</h2>
+          <p class="plans__detail" id="plan-payer"></p>
+          <p class="plans__detail">
+            No charge today. We charge daily for delivered spend, up to your
+            cap.
+          </p>
+          <label class="plans__consent">
+            <input type="checkbox" id="plan-consent" />
+            Allow daily charges to this card
+          </label>
+        </section>
+        <div
+          id="plan-checkout"
+          aria-label="Stripe Checkout"
+          tabindex="-1"
+          hidden
+        ></div>
+        <a id="plan-sign-in" class="plans__button" href="/feed" hidden
+          >Sign in to Polis</a
+        >
+      </div>
+      <footer class="plans__actions" id="plan-actions" hidden>
+        <button
+          type="button"
+          class="plans__button"
+          id="plan-primary"
+          hidden
+        ></button>
+        <button
+          type="button"
+          class="plans__button plans__secondary"
+          id="plan-cancel"
+          hidden
+        >
+          Back
+        </button>
+        <a class="plans__button" id="plan-app" hidden>Open Polis</a>
+      </footer>
+    </main>
+  </body>
+</html>

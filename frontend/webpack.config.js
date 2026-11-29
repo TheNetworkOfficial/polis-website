@@ -1027,6 +1027,7 @@ const sharedAppRouteRewrites = [
 
 const publicPageRouteRewrites = [
   [/^\/event-ticket-return\/?$/u, "/event-ticket-return/index.html"],
+  [/^\/plans-and-billing\/?$/u, "/plans-and-billing/index.html"],
   [/^\/header\/?$/u, "/header.html"],
   [/^\/footer\/?$/u, "/footer.html"],
   [/^\/features\/?$/u, "/features.html"],
@@ -1044,6 +1045,37 @@ const publicPageRouteRewrites = [
   [/^\/child-safety\/?$/u, "/child-safety.html"],
   [/^\/delete-account\/?$/u, "/delete-account.html"],
 ].map(([from, to]) => ({ from, to }));
+
+const commerceReview = process.env.POLIS_COMMERCE_REVIEW === "true";
+const commerceRegion = process.env.COGNITO_REGION || "us-west-2";
+const commerceIdentityOrigin = /^[a-z]{2}(?:-[a-z]+)+-\d$/u.test(commerceRegion)
+  ? `https://cognito-idp.${commerceRegion}.amazonaws.com`
+  : "";
+let commerceApiOrigin;
+try {
+  commerceApiOrigin = new URL(webAppApiBaseUrl).origin;
+} catch {
+  commerceApiOrigin = "";
+}
+const commerceCsp = commerceReview
+  ? [
+      "default-src 'self'",
+      "base-uri 'none'",
+      "object-src 'none'",
+      "form-action 'none'",
+      "script-src 'self' https://js.stripe.com",
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+      "font-src 'self' https://fonts.gstatic.com",
+      "img-src 'self' data: https://*.stripe.com",
+      "frame-src https://js.stripe.com https://hooks.stripe.com https://checkout.stripe.com",
+      [
+        "connect-src 'self'",
+        commerceApiOrigin,
+        commerceIdentityOrigin,
+        "https://api.stripe.com https://checkout.stripe.com https://m.stripe.com https://m.stripe.network https://r.stripe.com",
+      ].filter(Boolean).join(" "),
+    ].join("; ")
+  : "";
 
 const deleteAccountDefineEnv = {
   "process.env.POLIS_TERRITORY_DEVELOPMENT_ENABLED": JSON.stringify(
@@ -1077,6 +1109,7 @@ const deleteAccountDefineEnv = {
   ),
   __POLIS_FILES_API_BASE_URL__: JSON.stringify(webAppApiBaseUrl),
   __POLIS_CIVIC_API_BASE_URL__: JSON.stringify(webAppApiBaseUrl),
+  __POLIS_COMMERCE_REVIEW__: JSON.stringify(commerceReview),
   __TICKET_APP_URL_SCHEME__: JSON.stringify(
     process.env.MOBILE_APP_URL_SCHEME ||
       process.env.APP_URL_SCHEME ||
@@ -1105,6 +1138,7 @@ module.exports = {
     deleteAccount: "./src/pages/delete-account/delete-account.js",
     textBankingReturn: "./src/pages/text-banking-return/text-banking-return.js",
     eventTicketReturn: "./src/pages/event-ticket-return/event-ticket-return.js",
+    plansAndBilling: "./src/pages/plans-and-billing/plans-and-billing.js",
     files: "./src/pages/files/files.js",
     "voter-guide": "./src/pages/voter-guide/voter-guide.js",
     "shared-feed": "./src/pages/shared-feed/shared-feed.js",
@@ -1302,6 +1336,27 @@ module.exports = {
       template: "./src/pages/event-ticket-return/event-ticket-return.html",
       filename: "event-ticket-return/index.html",
       chunks: ["eventTicketReturn"],
+      publicPath: "/",
+      favicon: "./src/assets/images/polis/Polis.png",
+    }),
+    new HtmlWebpackPlugin({
+      templateContent: () =>
+        fs
+          .readFileSync(
+            path.join(
+              __dirname,
+              "src/pages/plans-and-billing/plans-and-billing.html",
+            ),
+            "utf8",
+          )
+          .replace(
+            "<!-- POLIS_COMMERCE_CSP -->",
+            commerceCsp
+              ? `<meta http-equiv="Content-Security-Policy" content="${commerceCsp}" />`
+              : "",
+          ),
+      filename: "plans-and-billing/index.html",
+      chunks: ["plansAndBilling"],
       publicPath: "/",
       favicon: "./src/assets/images/polis/Polis.png",
     }),

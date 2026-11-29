@@ -1,0 +1,184 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  color: var(--polis-text);
+  background: var(--polis-background);
+  font-family: var(--polis-font-body);
+}
+.plans {
+  display: flex;
+  flex-direction: column;
+  min-height: 100svh;
+  max-width: 31rem;
+  margin-inline: auto;
+}
+.plans__header {
+  display: flex;
+  align-items: center;
+  gap: var(--polis-space-sm);
+  min-height: 56px;
+  padding: 4px 13px;
+  border-bottom: 1px solid var(--polis-border);
+  background: var(--polis-surface);
+}
+.plans__header a {
+  display: grid;
+  place-items: center;
+  width: 2.75rem;
+  min-height: 2.75rem;
+  color: inherit;
+  text-decoration: none;
+}
+.plans h1 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+.plans h2 {
+  margin: 0;
+  font-size: 1.125rem;
+}
+.plans__body {
+  flex: 1;
+  padding: var(--polis-space-lg);
+}
+.plans__summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--polis-space-md);
+  border-radius: var(--polis-radius-md);
+  border: 1px solid var(--polis-border);
+  padding: var(--polis-space-md);
+  background: var(--polis-surface);
+}
+.plans__summary p,
+.plans__authorization p {
+  margin: var(--polis-space-sm) 0 0;
+  overflow-wrap: anywhere;
+}
+.plans__summary--checkout {
+  border-radius: 14px;
+  padding: var(--polis-space-lg);
+}
+.plans__summary strong {
+  font-size: 1.5rem;
+}
+.plans__detail {
+  color: var(--polis-text-muted);
+}
+.plans__summary .plans__provider {
+  margin: 0 0 var(--polis-space-sm);
+  color: light-dark(#5046b8, #b3a9ff);
+  font-weight: 700;
+}
+.plans__authorization {
+  margin-top: var(--polis-space-md);
+  border-radius: var(--polis-radius-md);
+  border: 1px solid var(--polis-border);
+  padding: var(--polis-space-md);
+  background: var(--polis-surface);
+}
+.plans__consent {
+  display: flex;
+  align-items: center;
+  gap: var(--polis-space-sm);
+  min-height: 44px;
+  margin-top: var(--polis-space-sm);
+}
+.plans__success {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 24px 14px;
+  text-align: center;
+}
+.plans__success > span {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: var(--polis-radius-md);
+  color: var(--polis-success);
+  background: var(--polis-surface-raised);
+}
+.plans__success i {
+  display: grid;
+  place-items: center;
+  width: 1rem;
+  height: 1rem;
+  border: 1px solid currentColor;
+  border-radius: 100%;
+  font-size: 0.65rem;
+  font-style: normal;
+}
+.plans__success p {
+  margin: 0;
+  color: var(--polis-text-muted);
+}
+.plans__consent input {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+  accent-color: var(--polis-primary);
+}
+#plan-checkout {
+  margin-top: var(--polis-space-md);
+}
+#plan-checkout iframe {
+  max-width: 100%;
+}
+#plan-period,
+#plan-status {
+  color: var(--polis-text-muted);
+}
+.plans__icon {
+  display: grid;
+  place-items: center;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  border-radius: var(--polis-radius-md);
+  color: var(--polis-primary);
+  background: var(--polis-surface-raised);
+  font-size: 1.5rem;
+}
+.plans__actions {
+  display: grid;
+  gap: var(--polis-space-sm);
+  padding: var(--polis-space-md) var(--polis-space-lg);
+  padding-bottom: max(var(--polis-space-md), env(safe-area-inset-bottom));
+  border-top: 1px solid var(--polis-border);
+  background: var(--polis-surface);
+}
+.plans__button {
+  display: grid;
+  place-items: center;
+  min-height: 2.875rem;
+  padding: var(--polis-space-sm) var(--polis-space-md);
+  border: 1px solid transparent;
+  border-radius: var(--polis-radius-md);
+  background: var(--polis-primary);
+  color: var(--polis-on-primary);
+  font: inherit;
+  font-weight: 700;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+.plans__secondary {
+  background: var(--polis-surface);
+  color: var(--polis-text);
+  border-color: var(--polis-border);
+}
+.plans__button:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+.plans :focus-visible {
+  outline: 2px solid var(--polis-primary);
+  outline-offset: 3px;
+}
+.plans [hidden] {
+  display: none;
+}

@@ -7455,13 +7455,13 @@ function navigateTo(path, { replace = false, exitWorkspace = false } = {}) {
     : normalizedPath.startsWith("/")
       ? normalizedPath
       : `/${normalizedPath}`;
-  const guideReturn = new URL(destination, window.location.origin);
+  const standalone = new URL(destination, window.location.origin);
   if (
-    guideReturn.origin === window.location.origin &&
-    guideReturn.pathname === "/voter-guide"
+    standalone.origin === window.location.origin &&
+    ["/voter-guide", "/plans-and-billing"].includes(standalone.pathname)
   ) {
-    if (replace) window.location.replace(guideReturn.href);
-    else window.location.assign(guideReturn.href);
+    if (replace) window.location.replace(standalone.href);
+    else window.location.assign(standalone.href);
     return;
   }
   const nextUrl = exitWorkspace
