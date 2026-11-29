@@ -22,6 +22,9 @@ const elements = Object.fromEntries(
     "price",
     "period",
     "terms",
+    "credits",
+    "charge-terms",
+    "rate",
     "payer",
     "authorization",
     "authorized",
@@ -31,6 +34,8 @@ const elements = Object.fromEntries(
     "sign-in",
     "actions",
     "primary",
+    "primary-lock",
+    "primary-label",
     "cancel",
     "app",
   ].map((id) => [id, document.getElementById(`plan-${id}`)]),
@@ -152,10 +157,11 @@ function showStatus(message) {
   elements.status.hidden = !message;
 }
 
-function showAction(label, action) {
+function showAction(label, action, { lock = false } = {}) {
   elements.actions.hidden = !label;
   elements.primary.hidden = !label;
-  elements.primary.textContent = label || "";
+  elements["primary-lock"].hidden = !lock;
+  elements["primary-label"].textContent = label || "";
   primaryAction = action;
   updateAction();
 }
@@ -178,6 +184,7 @@ function showSignIn(wrongAccount = false) {
   elements.checkout.hidden = true;
   elements.authorization.hidden = true;
   elements.authorized.hidden = true;
+  elements.credits.hidden = true;
   elements.cancel.hidden = true;
   elements.app.hidden = true;
   elements["sign-in"].hidden = false;
@@ -221,7 +228,7 @@ async function openCheckout() {
   if (campaign && !elements.consent.checked) return;
   const setup = await callApi(`${checkoutPath}/checkout`, {
     requestId: checkoutRequestId(),
-    ...(campaign ? { dailyConsent: true } : {}),
+    ...(campaign ? { dailyConsent: true, paymentUi: "elements" } : {}),
   });
   if (
     !setup.publishableKey?.startsWith("pk_test_") ||
@@ -232,9 +239,11 @@ async function openCheckout() {
   }
   const Stripe = await loadStripe();
   if (currentActor() !== actor) throw new Error("sign_in_required");
-  const component = await Stripe(setup.publishableKey).initEmbeddedCheckout({
-    clientSecret: setup.clientSecret,
-  });
+  const stripe = Stripe(setup.publishableKey);
+  const usesPaymentElement = campaign && setup.mode === "setup_intent";
+  const component = usesPaymentElement
+    ? boostPaymentElement(stripe, setup)
+    : await stripe.initEmbeddedCheckout({ clientSecret: setup.clientSecret });
   if (currentActor() !== actor) {
     component.destroy();
     throw new Error("sign_in_required");
@@ -255,10 +264,79 @@ async function openCheckout() {
   elements.title.textContent = "Checkout";
   elements.consent.disabled = true;
   showStatus("");
-  showAction(null);
+  showAction(
+    usesPaymentElement ? "Authorize daily charges" : null,
+    component.authorize,
+    { lock: usesPaymentElement },
+  );
   elements.actions.hidden = false;
   elements.cancel.hidden = false;
   elements.checkout.focus({ preventScroll: true });
+}
+
+function boostPaymentElement(stripe, setup) {
+  if (
+    typeof setup.customerSessionClientSecret !== "string" ||
+    !setup.customerSessionClientSecret
+  ) {
+    throw new Error("billing_unavailable");
+  }
+  const colors = getComputedStyle(document.documentElement);
+  const token = (name) => colors.getPropertyValue(`--polis-${name}`).trim();
+  const secureElements = stripe.elements({
+    clientSecret: setup.clientSecret,
+    customerSessionClientSecret: setup.customerSessionClientSecret,
+    appearance: {
+      theme: theme.matches ? "stripe" : "night",
+      variables: {
+        colorPrimary: token("primary"),
+        colorBackground: token("surface"),
+        colorText: token("text"),
+        colorDanger: token("danger"),
+        borderRadius: token("radius-md"),
+      },
+    },
+  });
+  const element = secureElements.create("payment", {
+    layout: {
+      type: "accordion",
+      defaultCollapsed: false,
+      radios: true,
+      spacedAccordionItems: false,
+    },
+  });
+  const returnTo = new URL(route);
+  returnTo.searchParams.set("checkout", "return");
+  const serverReturn = new URL(setup.returnUrl);
+  if (
+    serverReturn.origin !== returnTo.origin ||
+    serverReturn.pathname !== returnTo.pathname ||
+    serverReturn.username ||
+    serverReturn.password ||
+    serverReturn.hash ||
+    serverReturn.searchParams.get("checkout") !== "return" ||
+    serverReturn.searchParams.get("campaign") !== campaign
+  ) {
+    throw new Error("billing_unavailable");
+  }
+  return {
+    mount: (target) => element.mount(target),
+    destroy: () => element.destroy(),
+    async authorize() {
+      if (currentActor() !== actor) throw new Error("sign_in_required");
+      const checked = await secureElements.submit();
+      if (checked.error) throw new Error("card_details_required");
+      if (currentActor() !== actor) throw new Error("sign_in_required");
+      const confirmed = await stripe.confirmSetup({
+        elements: secureElements,
+        confirmParams: { return_url: returnTo.href },
+        redirect: "if_required",
+      });
+      if (confirmed.error) throw new Error("card_details_required");
+      if (currentActor() !== actor) throw new Error("sign_in_required");
+      window.location.assign(returnTo.href);
+    },
+  };
 }
 
 async function openPortal() {
@@ -289,6 +367,7 @@ async function refresh({ reconcile = false } = {}) {
   elements.consent.disabled = false;
   elements.authorization.hidden = true;
   elements.authorized.hidden = true;
+  elements.credits.hidden = true;
   if (campaign) {
     const record = data.campaign || data;
     const cents = record.dailyBudgetCents ?? record.dailyCents;
@@ -318,6 +397,25 @@ async function refresh({ reconcile = false } = {}) {
       ? `${record.days} ${record.days === 1 ? "day" : "days"} · Up to ${money.format(record.maxTotalCents / 100)}`
       : "";
     elements.terms.hidden = !quoteAvailable;
+    const credits = record.allowanceReservedCents;
+    const hasCredits =
+      quoteAvailable &&
+      Number.isSafeInteger(credits) &&
+      credits > 0 &&
+      credits <= record.maxTotalCents;
+    elements.credits.textContent = hasCredits
+      ? `${money.format(credits / 100)} Boost credits · Up to ${money.format((record.maxTotalCents - credits) / 100)} on this card`
+      : "";
+    elements.credits.hidden = !hasCredits;
+    const unitPrice = record.impressionPriceCents;
+    const hasPrice = Number.isSafeInteger(unitPrice) && unitPrice > 0;
+    elements.rate.textContent = hasPrice
+      ? `${money.format(unitPrice / 100)} per verified view`
+      : "";
+    elements.rate.hidden = !hasPrice;
+    elements["charge-terms"].textContent = hasCredits
+      ? "No charge today. Credits apply to delivered spend first. Any remaining daily charge stays within your cap."
+      : "No charge today. We charge daily for delivered spend, up to your cap.";
     if (returned) {
       if (record.paymentAuthorized) {
         elements.title.textContent = "Boost a Post";
@@ -405,6 +503,8 @@ async function attempt(action) {
     } else if (error.message === "checkout_expired") {
       window.sessionStorage.removeItem(intentKey);
       showStatus("Checkout expired. Continue to open a new checkout.");
+    } else if (error.message === "card_details_required") {
+      showStatus("Check the card details and try again.");
     } else showStatus("Could not load billing. Try again.");
   } finally {
     busy = false;

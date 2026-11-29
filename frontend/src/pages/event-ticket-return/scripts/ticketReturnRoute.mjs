@@ -17,7 +17,7 @@ export function readTicketReturn(search, saved) {
 function validate(value) {
   const { result, eventId, workspaceId } = value || {};
   if (
-    (result === "success" || result === "cancel") &&
+    ["success", "cancel", "wallet-saved", "wallet-cancel"].includes(result) &&
     typeof eventId === "string" &&
     opaqueId.test(eventId)
   ) {
@@ -36,11 +36,15 @@ function validate(value) {
 export function ticketReturnLinks(returnRoute, appScheme) {
   const route = validate(returnRoute || {});
   if (!route) return null;
+  const walletSaved = route.result === "wallet-saved";
+  const payment =
+    route.result === "success" || route.result.startsWith("wallet-");
   const browserPath = route.workspaceId
     ? "/manage-events"
     : "/events/" +
       encodeURIComponent(route.eventId) +
-      (route.result === "success" ? "/payment" : "");
+      (payment ? "/payment" : "") +
+      (walletSaved ? "?walletReturn=1" : "");
   const scheme = typeof appScheme === "string" ? appScheme.trim() : "";
   const appPath =
     browserPath + (route.result === "success" ? "?returning=1" : "");

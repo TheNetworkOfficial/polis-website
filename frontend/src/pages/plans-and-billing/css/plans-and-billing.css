@@ -69,8 +69,12 @@ body {
   color: var(--polis-text-muted);
 }
 .plans__summary .plans__provider {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin: 0 0 var(--polis-space-sm);
   color: light-dark(#5046b8, #b3a9ff);
+  font-size: 0.85rem;
   font-weight: 700;
 }
 .plans__authorization {
@@ -79,6 +83,26 @@ body {
   border: 1px solid var(--polis-border);
   padding: var(--polis-space-md);
   background: var(--polis-surface);
+}
+.plans__payer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.plans__payer svg {
+  flex: none;
+  color: var(--polis-primary);
+}
+.plans__payer h2 {
+  font-size: 1rem;
+}
+.plans__payer p {
+  margin-top: 2px;
+}
+.plans__authorization .plans__detail,
+.plans__consent {
+  font-size: 0.875rem;
+  line-height: 1.45;
 }
 .plans__consent {
   display: flex;
@@ -170,6 +194,15 @@ body {
   background: var(--polis-surface);
   color: var(--polis-text);
   border-color: var(--polis-border);
+}
+#plan-primary:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--polis-space-sm);
+}
+#plan-primary-lock {
+  flex: none;
 }
 .plans__button:disabled {
   opacity: 0.65;

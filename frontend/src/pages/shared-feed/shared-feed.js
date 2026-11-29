@@ -39664,7 +39664,20 @@ async function loadEventTickets(eventId) {
   scheduleRender();
   try {
     const payload = await fetchJson(ticketCheckoutEndpoint(eventId), { auth: true });
-    if (eventTickets(eventId) === tickets) tickets.payload = payload;
+    if (eventTickets(eventId) !== tickets) return;
+    tickets.payload = payload;
+    if (payload?.walletAvailable && !payload.order) {
+      const returning = readCurrentSearchParams().get("walletReturn") === "1";
+      try {
+        tickets.wallet = await fetchJson(ticketCheckoutEndpoint(eventId, returning ? "wallet/confirm" : "wallet"), {
+          auth: true, ...(returning ? { method: "POST", body: {} } : {}),
+          headers: { "X-Polis-Expected-Actor": actor },
+        });
+        tickets.walletCardId = tickets.wallet.cards?.[0]?.id || "";
+      } catch (error) {
+        if (returning) tickets.error = ticketCheckoutError(error, "Couldn't confirm your saved card. Try again.");
+      }
+    }
   } catch (error) {
     if (eventTickets(eventId) !== tickets) return;
     if (error.status !== 404) {
@@ -39676,7 +39689,7 @@ async function loadEventTickets(eventId) {
   }
 }
 
-async function handleEventTicketAction(action, eventId) {
+async function handleEventTicketAction(action, eventId, cardId) {
   const tickets = eventTickets(eventId);
   if (!tickets || !tickets.loaded || tickets.busy) return;
   if (action === "reload") {
@@ -39698,6 +39711,10 @@ async function handleEventTicketAction(action, eventId) {
     scheduleRender();
     return;
   }
+  if (action.startsWith("wallet-")) {
+    await handleEventTicketWalletAction(action, tickets, cardId);
+    return;
+  }
   const operation = { checkout: "checkout", check: "confirm", "confirm-refund": "refund" }[action];
   if (
     !operation ||
@@ -39712,7 +39729,11 @@ async function handleEventTicketAction(action, eventId) {
     const payload = await fetchJson(ticketCheckoutEndpoint(eventId, operation), {
       auth: true,
       method: "POST",
-      body: {},
+      body: operation === "checkout" ? {
+        expectedAmountCents: tickets.payload.amountCents,
+        ...(tickets.walletCardId && !tickets.payload.order ? { walletCardId: tickets.walletCardId } : {}),
+      } : {},
+      headers: { "X-Polis-Expected-Actor": tickets.actor },
     });
     if (eventTickets(eventId) !== tickets) return;
     tickets.payload = payload;
@@ -39737,6 +39758,47 @@ async function handleEventTicketAction(action, eventId) {
     tickets.busy = false;
     scheduleRender();
   }
+}
+
+async function handleEventTicketWalletAction(action, tickets, cardId) {
+  if (!tickets.wallet?.available || tickets.payload?.order) return;
+  const cards = tickets.wallet.cards || [];
+  const chosen = cards.find((card) => card.id === cardId);
+  if (action === "wallet-change") tickets.walletExpanded = !tickets.walletExpanded;
+  else if (action === "wallet-select-one-time") tickets.walletCardId = "";
+  else if (action === "wallet-select" && chosen) tickets.walletCardId = chosen.id;
+  else if (action === "wallet-remove" && chosen) tickets.walletRemoving = chosen.id;
+  else if (action === "wallet-remove-cancel") tickets.walletRemoving = "";
+  else if (action === "wallet-setup" || (action === "wallet-remove-confirm" && tickets.walletRemoving)) {
+    const adding = action === "wallet-setup";
+    tickets.busy = true;
+    tickets.error = "";
+    scheduleRender();
+    try {
+      if (adding) tickets.walletRequestId ??= crypto.randomUUID();
+      const result = await fetchJson(ticketCheckoutEndpoint(tickets.eventId, adding ? "wallet/setup" : "wallet/remove"), {
+        auth: true, method: "POST", headers: { "X-Polis-Expected-Actor": tickets.actor },
+        body: adding ? { consent: true, requestId: tickets.walletRequestId } : { walletCardId: tickets.walletRemoving },
+      });
+      if (eventTickets(tickets.eventId) !== tickets) return;
+      if (adding) {
+        const url = trustedTicketCheckoutUrl(result.checkoutUrl);
+        if (!url || !new URL(url).pathname.includes("/cs_test_")) {
+          throw new Error("ticketing_unavailable");
+        }
+        if (window.location.pathname.replace(/\/$/u, "") === eventPaymentRoute(tickets.eventId)) window.location.assign(url);
+      } else {
+        tickets.wallet = result;
+        if (tickets.walletCardId === tickets.walletRemoving) tickets.walletCardId = "";
+        tickets.walletRemoving = "";
+      }
+    } catch (error) {
+      if (eventTickets(tickets.eventId) === tickets) tickets.error = ticketCheckoutError(error, "Couldn't update payment methods. Try again.");
+    } finally {
+      tickets.busy = false;
+    }
+  }
+  scheduleRender();
 }
 
 async function loadManageEvents({ refresh = false } = {}) {
@@ -133998,7 +134060,8 @@ async function handleRootClick(event) {
 
   if (action.startsWith("event-ticket-")) {
     const eventId = normalizeString(target.getAttribute("data-event-id"));
-    await handleEventTicketAction(action.slice("event-ticket-".length), eventId);
+    await handleEventTicketAction(action.slice("event-ticket-".length), eventId,
+      target.getAttribute("data-wallet-card-id"));
     return;
   }
 

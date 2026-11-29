@@ -15,6 +15,10 @@ const checkoutErrors = {
   not_found: "Ticket unavailable.",
   payouts_required: "The organizer is setting up payouts.",
   payment_status_unavailable: "Couldn't confirm payment. Try again.",
+  wallet_card_in_use:
+    "This card is in use. Choose a replacement before removing it.",
+  wallet_card_unavailable:
+    "That saved card is unavailable. Choose another card.",
 };
 
 export function trustedTicketCheckoutUrl(value) {
@@ -24,7 +28,7 @@ export function trustedTicketCheckoutUrl(value) {
       url.origin === "https://checkout.stripe.com" &&
       url.username === "" &&
       url.password === "" &&
-      /^\/c\/pay\/cs_(?:test|live)_[A-Za-z0-9]+$/u.test(url.pathname)
+      /^\/c\/(?:pay|setup)\/cs_(?:test|live)_[A-Za-z0-9]+$/u.test(url.pathname)
     ) {
       return url.href;
     }
@@ -146,8 +150,14 @@ export function renderTicketCheckout({
       escape(state.error) +
       "</p>"
     : "";
-  const action = (kind, label, primary = true, isDisabled = busy) =>
-    `<button type="button" class="shared-feed-chip${primary ? " shared-feed-chip--primary" : ""}" data-action="event-ticket-${kind}" data-event-id="${escape(event.eventId)}"${disabled(isDisabled)}>${escape(label)}</button>`;
+  const action = (
+    kind,
+    label,
+    primary = true,
+    isDisabled = busy,
+    cardId = "",
+  ) =>
+    `<button type="button" class="shared-feed-chip${primary ? " shared-feed-chip--primary" : ""}" data-action="event-ticket-${kind}" data-event-id="${escape(event.eventId)}"${cardId ? ` data-wallet-card-id="${escape(cardId)}"` : ""}${disabled(isDisabled)}>${escape(label)}</button>`;
   const back = () =>
     `<button type="button" class="shared-feed-chip" data-action="navigate" data-route="${escape(eventPath)}">Back to event</button>`;
   const statusPanel = (title, caption, glyph) =>
@@ -156,6 +166,23 @@ export function renderTicketCheckout({
     `<div class="event-ticket__row${total ? " event-ticket__total" : ""}"><span>${escape(label)}</span><strong>${escape(value)}</strong></div>`;
   const brief = () =>
     `<div class="event-ticket__card"><strong>${escape(event.title)}</strong><small>${escape(dateTime(event.startAt))}</small></div>`;
+  const wallet = () => {
+    if (!state.wallet?.available) return "";
+    const cards = state.wallet.cards || [];
+    const selected = cards.find((card) => card.id === state.walletCardId);
+    if (state.walletRemoving) {
+      const removing = cards.find((card) => card.id === state.walletRemoving);
+      if (removing)
+        return `<section class="event-ticket__card"><h3>Remove card</h3><p>${escape(cardLabel(removing))}</p><small>Past receipts keep their card details.</small><div class="shared-card__actions">${action("wallet-remove-confirm", "Remove card")}${action("wallet-remove-cancel", "Keep card", false)}</div></section>`;
+    }
+    const choices = cards
+      .map(
+        (card) =>
+          `<div class="event-ticket__row">${action("wallet-select", cardLabel(card), card.id === state.walletCardId, busy, card.id)}${action("wallet-remove", `Remove ${cardLabel(card)}`, false, busy, card.id)}</div>`,
+      )
+      .join("");
+    return `<section class="event-ticket__card"><div class="event-ticket__row"><strong>Payment method</strong>${action("wallet-change", state.walletExpanded ? "Done" : "Change", false)}</div><span>${escape(selected ? cardLabel(selected) : "Pay with another card")}</span>${state.walletExpanded ? choices + `<div class="shared-card__actions">${action("wallet-select-one-time", "Pay with another card", false)}${action("wallet-setup", "Add a card to Polis", false)}</div><small>Cards you add to Polis can be used for tickets and subscriptions.</small>` : ""}</section>`;
+  };
 
   let body;
   let actions;
@@ -258,6 +285,7 @@ export function renderTicketCheckout({
       row("General admission · 1 ticket", amount) +
       row("Total · USD", amount, true) +
       "</div>" +
+      wallet() +
       (cutoff
         ? `<p class="event-ticket__notice">Full refund until ${escape(cutoff)}.</p>`
         : "");

@@ -61,6 +61,29 @@ test("cancel and onboarding refresh routes take users back to their own event or
   );
 });
 
+test("a platform card return opens ticket review with only the opaque event reference", () => {
+  const route = readTicketReturn(
+    "?result=wallet-saved&eventId=event-41&setup_intent=seti_test_fixture&redirect=https://other.test",
+  );
+  assert.deepEqual(route, { result: "wallet-saved", eventId: "event-41" });
+  assert.deepEqual(ticketReturnLinks(route, "myapp"), {
+    appUrl:
+      "myapp://auth/?path=%2Fevents%2Fevent-41%2Fpayment%3FwalletReturn%3D1",
+    browserPath: "/events/event-41/payment?walletReturn=1",
+  });
+  assert.equal(
+    ticketReturnLinks(
+      readTicketReturn("?result=wallet-cancel&eventId=event-41"),
+      "myapp",
+    ).browserPath,
+    "/events/event-41/payment",
+  );
+  assert.equal(
+    readTicketReturn("?result=wallet-saved&eventId=%2Fsettings"),
+    null,
+  );
+});
+
 test("only known Stripe-hosted checkout and payout URL formats can leave Polis", () => {
   const valid = "https://checkout.stripe.com/c/pay/cs_test_A13#sample";
   assert.equal(trustedTicketCheckoutUrl(valid), valid);
@@ -127,6 +150,33 @@ test("checkout requires server eligibility and only a paid ticket displays a pas
     render({ payload: { ...paid, status: "cancelled" } }),
     /RB-20/u,
   );
+});
+
+test("ticket review shows only supported Polis cards and preserves one-time payment", () => {
+  const cards = [{ id: "pm_fixture", brand: "visa", last4: "4242" }];
+  const screen = render({
+    payload,
+    wallet: { available: true, cards },
+    walletCardId: "pm_fixture",
+    walletExpanded: true,
+  });
+  assert.match(screen, /Payment method/u);
+  assert.match(screen, /Visa · 4242/u);
+  assert.match(screen, /data-wallet-card-id="pm_fixture"/u);
+  assert.match(screen, /Pay with another card/u);
+  assert.match(screen, /Add a card to Polis/u);
+  assert.match(screen, /Continue to Stripe/u);
+  assert.doesNotMatch(
+    render({ payload, wallet: { available: false, cards } }),
+    /4242/u,
+  );
+  const remove = render({
+    payload,
+    wallet: { available: true, cards },
+    walletRemoving: "pm_fixture",
+  });
+  assert.match(remove, /Keep card/u);
+  assert.match(remove, /Past receipts keep their card details/u);
 });
 
 test("capacity, refund cutoff and check-in prevent unavailable actions", () => {

@@ -9,6 +9,14 @@ import {
 const content = {
   success: ["Find my ticket", "Open Polis to check your payment."],
   cancel: ["Back to event", "Open Polis to continue."],
+  "wallet-saved": [
+    "Check saved card",
+    "Go back to your ticket to confirm the card.",
+  ],
+  "wallet-cancel": [
+    "Review ticket",
+    "Return to your ticket to choose a payment method.",
+  ],
   onboarding: ["Payouts", "Open Polis to check your payout status."],
   "onboarding-refresh": [
     "Payouts",
