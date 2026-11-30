@@ -28,7 +28,9 @@ export function trustedTicketCheckoutUrl(value) {
       url.origin === "https://checkout.stripe.com" &&
       url.username === "" &&
       url.password === "" &&
-      /^\/c\/(?:pay|setup)\/cs_(?:test|live)_[A-Za-z0-9]+$/u.test(url.pathname)
+      /^\/(?:c\/(?:pay|setup)|g\/pay)\/cs_(?:test|live)_[A-Za-z0-9]+$/u.test(
+        url.pathname,
+      )
     ) {
       return url.href;
     }

@@ -85,8 +85,20 @@ test("a platform card return opens ticket review with only the opaque event refe
 });
 
 test("only known Stripe-hosted checkout and payout URL formats can leave Polis", () => {
-  const valid = "https://checkout.stripe.com/c/pay/cs_test_A13#sample";
-  assert.equal(trustedTicketCheckoutUrl(valid), valid);
+  for (const path of ["/c/pay", "/c/setup", "/g/pay"]) {
+    const valid = `https://checkout.stripe.com${path}/cs_test_A13#sample`;
+    assert.equal(trustedTicketCheckoutUrl(valid), valid);
+  }
+  assert.equal(
+    trustedTicketCheckoutUrl("https://checkout.stripe.com/g/setup/cs_test_A13"),
+    "",
+  );
+  assert.equal(
+    trustedTicketCheckoutUrl(
+      "https://checkout.stripe.com.evil.test/g/pay/cs_test_A13",
+    ),
+    "",
+  );
   assert.equal(
     trustedTicketCheckoutUrl("http://checkout.stripe.com/c/pay/cs_test_A13"),
     "",
