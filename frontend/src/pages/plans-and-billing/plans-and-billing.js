@@ -14,6 +14,7 @@ import {
 const elements = Object.fromEntries(
   [
     "title",
+    "back",
     "summary",
     "icon",
     "name",
@@ -30,6 +31,8 @@ const elements = Object.fromEntries(
     "authorized",
     "consent",
     "status",
+    "payment",
+    "payment-title",
     "checkout",
     "sign-in",
     "actions",
@@ -160,7 +163,7 @@ function showStatus(message) {
 function showAction(label, action, { lock = false } = {}) {
   elements.actions.hidden = !label;
   elements.primary.hidden = !label;
-  elements["primary-lock"].hidden = !lock;
+  elements["primary-lock"].toggleAttribute("hidden", !lock);
   elements["primary-label"].textContent = label || "";
   primaryAction = action;
   updateAction();
@@ -181,7 +184,8 @@ function showSignIn(wrongAccount = false) {
       : "Sign in to view your plans and billing.",
   );
   elements.summary.hidden = true;
-  elements.checkout.hidden = true;
+  elements.payment.hidden = true;
+  elements.back.setAttribute("aria-label", "Back to Polis");
   elements.authorization.hidden = true;
   elements.authorized.hidden = true;
   elements.credits.hidden = true;
@@ -248,13 +252,22 @@ async function openCheckout() {
     component.destroy();
     throw new Error("sign_in_required");
   }
-  elements.authorization.before(elements.checkout);
-  elements.checkout.hidden = false;
+  elements.authorization.before(elements.payment);
+  elements.payment.classList.toggle(
+    "plans__payment--method",
+    usesPaymentElement,
+  );
+  elements.payment.classList.toggle(
+    "plans__payment--compact",
+    usesPaymentElement && component.compact,
+  );
+  elements["payment-title"].hidden = !usesPaymentElement;
+  elements.payment.hidden = false;
   try {
     component.mount(elements.checkout);
   } catch (error) {
     component.destroy();
-    elements.checkout.hidden = true;
+    elements.payment.hidden = true;
     throw error;
   }
   checkout = component;
@@ -270,8 +283,11 @@ async function openCheckout() {
     { lock: usesPaymentElement },
   );
   elements.actions.hidden = false;
-  elements.cancel.hidden = false;
-  elements.checkout.focus({ preventScroll: true });
+  elements.cancel.hidden = usesPaymentElement;
+  if (usesPaymentElement) {
+    elements.back.setAttribute("aria-label", "Back to billing review");
+  }
+  elements.checkout.focus({ preventScroll: !usesPaymentElement });
 }
 
 function boostPaymentElement(stripe, setup) {
@@ -282,6 +298,8 @@ function boostPaymentElement(stripe, setup) {
     throw new Error("billing_unavailable");
   }
   const colors = getComputedStyle(document.documentElement);
+  const compact =
+    document.documentElement.clientWidth < parseFloat(colors.fontSize) * 17;
   const token = (name) => colors.getPropertyValue(`--polis-${name}`).trim();
   const secureElements = stripe.elements({
     clientSecret: setup.clientSecret,
@@ -293,11 +311,19 @@ function boostPaymentElement(stripe, setup) {
         colorBackground: token("surface"),
         colorText: token("text"),
         colorDanger: token("danger"),
+        fontSizeBase: colors.fontSize,
         borderRadius: token("radius-md"),
       },
+      ...(compact && {
+        rules: {
+          ".AccordionItem": { paddingLeft: "8px", paddingRight: "8px" },
+          ".PickerItem": { paddingLeft: "8px", paddingRight: "8px" },
+        },
+      }),
     },
   });
   const element = secureElements.create("payment", {
+    wallets: { link: "never" },
     layout: {
       type: "accordion",
       defaultCollapsed: false,
@@ -320,6 +346,7 @@ function boostPaymentElement(stripe, setup) {
     throw new Error("billing_unavailable");
   }
   return {
+    compact,
     mount: (target) => element.mount(target),
     destroy: () => element.destroy(),
     async authorize() {
@@ -514,13 +541,22 @@ async function attempt(action) {
 
 elements.primary.addEventListener("click", () => attempt(primaryAction));
 elements.consent.addEventListener("change", updateAction);
-elements.cancel.addEventListener("click", () => {
+function closeCheckout() {
+  if (busy) return;
   checkout?.destroy();
   checkout = null;
-  elements.checkout.hidden = true;
+  elements.payment.hidden = true;
   elements.cancel.hidden = true;
   elements.provider.hidden = true;
+  elements.back.setAttribute("aria-label", "Back to Polis");
   attempt(() => refresh());
+}
+
+elements.cancel.addEventListener("click", closeCheckout);
+elements.back.addEventListener("click", (event) => {
+  if (!checkout?.authorize) return;
+  event.preventDefault();
+  closeCheckout();
 });
 window.addEventListener("storage", () => {
   if (actor && currentActor() !== actor)

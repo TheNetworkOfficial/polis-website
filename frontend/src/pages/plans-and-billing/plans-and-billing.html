@@ -11,7 +11,21 @@
   <body>
     <main class="plans" aria-labelledby="plan-title">
       <header class="plans__header">
-        <a href="/feed" aria-label="Back to Polis">←</a>
+        <a id="plan-back" href="/feed" aria-label="Back to Polis">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m12 19-7-7 7-7M5 12h14" />
+          </svg>
+        </a>
         <h1 id="plan-title">Plans and billing</h1>
       </header>
       <div class="plans__body">
@@ -37,7 +51,7 @@
             </p>
             <h2 id="plan-name">Personal Premium</h2>
             <p class="plans__detail" id="plan-account" hidden></p>
-            <p>
+            <p class="plans__price">
               <strong id="plan-price"></strong><span id="plan-period"></span>
             </p>
             <p class="plans__detail" id="plan-terms" hidden></p>
@@ -85,26 +99,23 @@
           <p class="plans__detail" id="plan-rate" hidden></p>
           <label class="plans__consent">
             <input type="checkbox" id="plan-consent" />
-            Allow daily charges to this card
+            <span>Allow daily charges to this card</span>
           </label>
         </section>
-        <div
-          id="plan-checkout"
-          aria-label="Stripe Checkout"
-          tabindex="-1"
-          hidden
-        ></div>
+        <section class="plans__payment" id="plan-payment" hidden>
+          <h2 id="plan-payment-title" hidden>Payment method</h2>
+          <div
+            id="plan-checkout"
+            aria-label="Stripe Checkout"
+            tabindex="-1"
+          ></div>
+        </section>
         <a id="plan-sign-in" class="plans__button" href="/feed" hidden
           >Sign in to Polis</a
         >
       </div>
       <footer class="plans__actions" id="plan-actions" hidden>
-        <button
-          type="button"
-          class="plans__button"
-          id="plan-primary"
-          hidden
-        >
+        <button type="button" class="plans__button" id="plan-primary" hidden>
           <svg
             id="plan-primary-lock"
             width="16"
