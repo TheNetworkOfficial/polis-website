@@ -135,6 +135,10 @@ async function callApi(path, body) {
   const data = await response.json();
   if (currentActor() !== actor) throw new Error("sign_in_required");
   if (!response.ok) {
+    if (channel?.mode === "retail" && body === undefined && !returned &&
+        path === "/premium" && response.status === 404 && data.error === "not_found") {
+      throw new Error("premium_sales_closed");
+    }
     if (campaign && path === `${checkoutPath}/start` && response.status === 409) {
       throw new Error("credit_quote_changed");
     }
@@ -545,6 +549,11 @@ async function attempt(action) {
   } catch (error) {
     if (error.message === "sign_in_required") {
       showSignIn(Boolean(returned && checkoutIntent()?.actor));
+    } else if (error.message === "premium_sales_closed") {
+      elements.payment.hidden = true;
+      elements.summary.hidden = true;
+      showAction(null);
+      showStatus("Personal Premium sales are paused while Boost coverage expands.");
     } else if (error.message === "checkout_expired") {
       window.sessionStorage.removeItem(intentKey);
       showStatus("Checkout expired. Continue to open a new checkout.");
