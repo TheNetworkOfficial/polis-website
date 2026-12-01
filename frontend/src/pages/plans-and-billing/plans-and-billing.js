@@ -10,6 +10,7 @@ import {
   setSharedFeedPostAuthPath,
   startHostedSignIn,
 } from "../shared-feed/scripts/sharedFeedAuth.js";
+import { formatBoostCreditQuote } from "./scripts/boostCreditQuote.mjs";
 
 const elements = Object.fromEntries(
   [
@@ -424,15 +425,11 @@ async function refresh({ reconcile = false } = {}) {
       ? `${record.days} ${record.days === 1 ? "day" : "days"} · Up to ${money.format(record.maxTotalCents / 100)}`
       : "";
     elements.terms.hidden = !quoteAvailable;
-    const credits = record.allowanceReservedCents;
-    const hasCredits =
-      quoteAvailable &&
-      Number.isSafeInteger(credits) &&
-      credits > 0 &&
-      credits <= record.maxTotalCents;
-    elements.credits.textContent = hasCredits
-      ? `${money.format(credits / 100)} Boost credits · Up to ${money.format((record.maxTotalCents - credits) / 100)} on this card`
+    const creditQuote = quoteAvailable
+      ? formatBoostCreditQuote(record, money)
       : "";
+    const hasCredits = Boolean(creditQuote);
+    elements.credits.textContent = creditQuote;
     elements.credits.hidden = !hasCredits;
     const unitPrice = record.impressionPriceCents;
     const hasPrice = Number.isSafeInteger(unitPrice) && unitPrice > 0;
