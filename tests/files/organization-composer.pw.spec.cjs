@@ -2,7 +2,14 @@ const { test: base, expect, chromium } = require("@playwright/test");
 // A fresh process per test keeps Chromium's synthetic Windows camera available.
 const test = base.extend({
   page: async ({ baseURL, launchOptions }, use) => {
-    const browser = await chromium.launch(launchOptions);
+    const browser = await chromium.launch({
+      ...launchOptions,
+      args: [
+        ...(launchOptions.args || []),
+        "--use-fake-device-for-media-stream",
+        "--use-fake-ui-for-media-stream",
+      ],
+    });
     try {
       const context = await browser.newContext({
         baseURL,
