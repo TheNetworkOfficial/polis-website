@@ -11,6 +11,7 @@ import { createCoalitionPeopleInteractions } from "./scripts/coalitionPeoplePres
 const coalitionPeopleInteractions = createCoalitionPeopleInteractions();
 import "./css/coalition-rooms.css";
 import "./css/organization-publishing.css";
+import { installWorkspacePublishingEntry } from "./scripts/workspacePublishingEntry.js";
 import "./css/polis-auth.css";
 import "./css/coalition-people.css";
 import "./css/coalition-missions.css";
@@ -140153,6 +140154,7 @@ async function init() {
     return;
   }
 
+  installWorkspacePublishingEntry();
   ensureMediaPreconnect();
   applySettingsDisplayPreferences();
   attachGlobalListeners();
