@@ -135,6 +135,9 @@ async function callApi(path, body) {
   const data = await response.json();
   if (currentActor() !== actor) throw new Error("sign_in_required");
   if (!response.ok) {
+    if (campaign && path === `${checkoutPath}/start` && response.status === 409) {
+      throw new Error("credit_quote_changed");
+    }
     throw new Error(
       data.error === "checkout_expired"
         ? "checkout_expired"
@@ -367,6 +370,14 @@ async function openPortal() {
   window.location.assign(url.href);
 }
 
+async function startCreditBoost() {
+  const { campaign: started } = await callApi(`${checkoutPath}/start`, { creditOnly: true });
+  if (started?.id !== campaign || started.status !== "running" || started.funding !== "credits") {
+    throw new Error("billing_unavailable");
+  }
+  await refresh();
+}
+
 async function refresh({ reconcile = false } = {}) {
   const data = await callApi(
     checkoutPath + (reconcile ? "/reconcile" : ""),
@@ -387,9 +398,12 @@ async function refresh({ reconcile = false } = {}) {
   if (campaign) {
     const record = data.campaign || data;
     const cents = record.dailyBudgetCents ?? record.dailyCents;
+    const minimum = record.creditStartSupported === true && record.creditsCoverTotal === true &&
+      Number.isSafeInteger(record.impressionPriceCents) && record.impressionPriceCents > 0
+      ? record.impressionPriceCents : 100;
     const quoteAvailable =
       Number.isSafeInteger(cents) &&
-      cents >= 100 &&
+      cents >= minimum &&
       cents <= 100000 &&
       Number.isSafeInteger(record.days) &&
       record.days > 0 &&
@@ -428,7 +442,22 @@ async function refresh({ reconcile = false } = {}) {
     elements["charge-terms"].textContent = hasCredits
       ? "No charge today. Credits apply to delivered spend first. Any remaining daily charge stays within your cap."
       : "No charge today. We charge daily for delivered spend, up to your cap.";
-    if (returned) {
+    if (record.status === "running" && record.funding === "credits") {
+      elements.title.textContent = "Boost a Post";
+      elements.credits.hidden = true;
+      showStatus("Your Boost is running using your Premium credit.");
+      showAction(null);
+    } else if (
+      quoteAvailable && record.id === campaign && record.status === "approved" &&
+      record.creditStartSupported === true && record.startAvailable === true &&
+      record.creditsCoverTotal === true
+    ) {
+      elements.title.textContent = "Review your Boost";
+      elements.credits.textContent = `Your Premium credit covers the full ${money.format(record.maxTotalCents / 100)} budget.`;
+      elements.credits.hidden = false;
+      showStatus(hasPrice ? `${money.format(unitPrice / 100)} per verified view. Unused credit returns to your balance for this billing period.` : "");
+      showAction("Use Boost credit and start", startCreditBoost);
+    } else if (returned) {
       if (record.paymentAuthorized) {
         elements.title.textContent = "Boost a Post";
         elements.summary.hidden = true;
@@ -461,6 +490,10 @@ async function refresh({ reconcile = false } = {}) {
     elements.price.textContent =
       displayPrice != null ? money.format(displayPrice / 100) : "";
     elements.period.textContent = displayPrice != null ? " / month" : "";
+    if (Number.isSafeInteger(plan.planAllowanceCents) && plan.planAllowanceCents > 0 && (plan.available || plan.active)) {
+      elements.credits.textContent = `Includes ${money.format(plan.planAllowanceCents / 100)} in Boost credit each paid month. Unused credit expires at the end of the billing period.`;
+      elements.credits.hidden = false;
+    }
     if (plan.active) {
       elements.title.textContent = "Manage subscription";
       showStatus(
@@ -517,6 +550,9 @@ async function attempt(action) {
       showStatus("Checkout expired. Continue to open a new checkout.");
     } else if (error.message === "card_details_required") {
       showStatus("Check the card details and try again.");
+    } else if (error.message === "credit_quote_changed") {
+      showStatus("Your Boost or available credit has changed. Refresh the quote before starting.");
+      showAction("Refresh quote", () => refresh());
     } else showStatus("Could not load billing. Try again.");
   } finally {
     busy = false;
