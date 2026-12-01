@@ -115,6 +115,12 @@ import { createTextingIntakePage } from "./scripts/textingIntake.js";
 import { createTextingWorkspacePage } from "./scripts/textingWorkspace.js";
 import { createOrganizationPeoplePage } from "./scripts/organizationPeople.js";
 import { createOrganizationDashboard } from "./scripts/organizationDashboard.js";
+import {
+  createPublicCoalitionProfile,
+  postAuthorCoalitionId,
+  publicCoalitionProfilePath,
+} from "./scripts/publicCoalitionProfile.js";
+import { publicProfileLinkIcon } from "./scripts/publicProfileLinkIcons.js";
 import { createBallotChaser } from "./scripts/ballotChaser.js";
 import {
   createOrganizationSignup,
@@ -142,6 +148,11 @@ import {
   organizationWorkspacePath,
   organizationPostPermissions,
 } from "./scripts/organizationPublishing.js";
+import {
+  organizationMediaEditorSeed,
+  organizationMediaEditorRecipe,
+  downloadOrganizationMediaSource,
+} from "./scripts/organizationMediaEditor.js";
 import { contactBookPermissionDefinitions } from "./scripts/organizationContactPermissions.js";
 import {
   renderOrganizationPersonField,
@@ -170,7 +181,6 @@ import {
   buildComposerMediaItems,
   mediaPresentation,
   normalizeOrderedPostMedia,
-  visibleMediaUsageBadges,
 } from "./scripts/postMedia.js";
 
 const runtimeConfig =
@@ -416,6 +426,7 @@ const coalitionAdministrationPage = createCoalitionAdministration({
   navigate: navigateTo,
   onContextInvalidated: scheduleRender,
   onProfile: (payload, coalitionId) => {
+    publicCoalitionProfile.invalidate(coalitionId);
     if (currentCoalitionAdministrationContext()?.coalitionId !== coalitionId)
       return;
     const detail = state.pages.coalitions.detail;
@@ -649,6 +660,29 @@ const organizationPublishingPage = createOrganizationPublishingPage({
   changed: scheduleRender,
   navigate: navigateTo,
   confirm: confirmDestructiveAction,
+  onReviewRequired: () =>
+    showToast(
+      "Edits saved. Submit the updated draft for review before approval.",
+    ),
+});
+const publicCoalitionProfile = createPublicCoalitionProfile({
+  request: fetchJson,
+  currentCoalitionId: () =>
+    getCurrentRoute().routeKey === ROUTE_KEY_PUBLIC_COALITION_PROFILE
+      ? decodeRouteSegment(getCurrentRoute().routeParams.coalitionId)
+      : "",
+  viewerId: () => getAuthenticatedUser(state.auth.session)?.userId || "",
+  changed: scheduleRender,
+  normalizePost: normalizeFeedItem,
+  onFollowingChanged: (coalitionId, isFollowing) => {
+    for (const feed of Object.values(state.feeds)) {
+      feed.items = feed.items.map((item) =>
+        item.authorCoalitionId === coalitionId
+          ? { ...item, isFollowing }
+          : item,
+      );
+    }
+  },
 });
 const organizationSocialResources = new Map();
 
@@ -669,7 +703,12 @@ let workspaceNavigationAccess = { key: "", loading: false, loaded: false };
 let workspaceNavigationGeneration = 0;
 
 function currentWorkspaceNavigationScope() {
-  if (getCurrentRoute().routeKey === ROUTE_KEY_AUTH) return null;
+  const { routeKey } = getCurrentRoute();
+  if (
+    routeKey === ROUTE_KEY_AUTH ||
+    routeKey === ROUTE_KEY_PUBLIC_COALITION_PROFILE
+  )
+    return null;
   return workspaceNavigationScope(
     window.location.pathname,
     window.location.search,
@@ -1326,6 +1365,7 @@ const ROUTE_KEY_COALITIONS = "coalitions";
 const ROUTE_KEY_COALITION_START = "coalition-start";
 const ROUTE_KEY_COALITION_JOIN = "coalition-join";
 const ROUTE_KEY_COALITION_DETAIL = "coalition-detail";
+const ROUTE_KEY_PUBLIC_COALITION_PROFILE = "public-coalition-profile";
 const ROUTE_KEY_COALITION_SECTION = "coalition-section";
 const ROUTE_KEY_ORGANIZATION_GOVERNANCE = "organization-governance";
 const ROUTE_KEY_ORGANIZATION_TEXTING_BALANCE = "organization-texting-balance";
@@ -4052,6 +4092,11 @@ function parseRouteFromLocation(pathname = window.location.pathname) {
     [ROUTE_KEY_COALITION_START, /^\/organizations\/signup$/u, []],
     [ROUTE_KEY_COALITION_JOIN, /^\/coalitions\/join$/u, []],
     [
+      ROUTE_KEY_PUBLIC_COALITION_PROFILE,
+      /^\/coalitions\/([^/]+)\/profile$/u,
+      ["coalitionId"],
+    ],
+    [
       ROUTE_KEY_COALITION_SECTION,
       /^\/coalitions\/([^/]+)\/(.+)$/u,
       ["coalitionId", "section"],
@@ -5359,6 +5404,7 @@ function createPostComposerMentionState() {
 function createPostComposerPageState() {
   return {
     file: null,
+    savedMediaEditor: null,
     previewUrl: "",
     mediaType: "image",
     source: "",
@@ -6798,6 +6844,7 @@ function isProtectedRoute(route = state.route) {
     !isElectionDayRoute(route) &&
     !isCtaInviteRoute(route) &&
     !isPublicPetitionRoute(route) &&
+    route.routeKey !== ROUTE_KEY_PUBLIC_COALITION_PROFILE &&
     !isPublicAccountRoute(route)
   );
 }
@@ -6849,6 +6896,7 @@ function getRouteSection(route = state.route) {
     routeKey === ROUTE_KEY_COALITIONS ||
     routeKey === ROUTE_KEY_COALITION_START ||
     routeKey === ROUTE_KEY_COALITION_JOIN ||
+    routeKey === ROUTE_KEY_PUBLIC_COALITION_PROFILE ||
     routeKey === ROUTE_KEY_COALITION_DETAIL ||
     routeKey === ROUTE_KEY_COALITION_SECTION ||
     routeKey === ROUTE_KEY_ORGANIZATION_GOVERNANCE ||
@@ -7189,6 +7237,10 @@ function getAdminDocumentTitle(route = state.route) {
 
 function getRouteDocumentTitle(route = state.route) {
   const routeKey = normalizeString(route?.routeKey);
+  if (routeKey === ROUTE_KEY_PUBLIC_COALITION_PROFILE) {
+    const name = publicCoalitionProfile.getCurrent()?.coalition?.name;
+    return `${name || "Coalition"} | Polis`;
+  }
   if (routeKey === ROUTE_KEY_PUBLIC_PETITION) {
     const petitionTitle = normalizeString(
       state.pages?.petitions?.public?.item?.title,
@@ -10200,6 +10252,7 @@ function normalizeFeedItem(raw = {}, index = 0) {
     voterGuideAttachment,
     authorUserId:
       normalizeString(raw.userId || raw.authorUserId || raw.authorId) || null,
+    authorCoalitionId: postAuthorCoalitionId(raw),
     authorDisplayName:
       normalizeString(raw.displayName || raw.userDisplayName) || "Post author",
     authorUsername: normalizeString(raw.username),
@@ -11629,6 +11682,15 @@ async function handleFollowAuthor(item) {
       title: "Log in to follow creators",
       message: "Sign in to follow this account and unlock your Following feed.",
     });
+    return;
+  }
+
+  if (item.authorCoalitionId) {
+    try {
+      await publicCoalitionProfile.setFollowing(item.authorCoalitionId, true);
+    } catch {
+      showToast("Follow failed. Try again.");
+    }
     return;
   }
 
@@ -50767,6 +50829,9 @@ function normalizeSocialTarget(raw = {}) {
     connectionId: normalizeString(raw.connectionId),
     accountLabel: normalizeString(raw.accountLabel),
     providerFamily: normalizeString(raw.providerFamily),
+    publicProfileVisible: raw.publicProfileVisible === true,
+    canShowOnPublicProfile: raw.canShowOnPublicProfile === true,
+    publicProfileUrl: normalizeUrl(raw.publicProfileUrl),
   };
 }
 
@@ -57429,6 +57494,7 @@ function stopPostComposerCamera({ schedule = true } = {}) {
 }
 
 function resetPostComposerPage() {
+  state.pages.create.savedMediaEditor?.controller?.abort();
   stopPostComposerCamera({ schedule: false });
   revokePostComposerPreview(state.pages.create);
   state.pages.create = createPostComposerPageState();
@@ -57473,11 +57539,25 @@ function postComposerCaptureModeConfig(key) {
 }
 
 function postComposerSelectedMaxMs(composer = state.pages.create) {
+  if (
+    composer.savedMediaEditor?.items.some(
+      (item) => item.file === composer.file,
+    ) &&
+    composer.durationMs > 0
+  )
+    return composer.durationMs;
   const config = postComposerCaptureModeConfig(composer.captureMode);
   return config.maxMs > 0 ? config.maxMs : POST_COMPOSER_MAX_VIDEO_MS;
 }
 
 function postComposerSelectedMaxLabel(composer = state.pages.create) {
+  if (
+    composer.savedMediaEditor?.items.some(
+      (item) => item.file === composer.file,
+    ) &&
+    composer.durationMs > 0
+  )
+    return `${formatComposerDuration(composer.durationMs)} source`;
   const config = postComposerCaptureModeConfig(composer.captureMode);
   return config.key === "photo"
     ? "Photo capture"
@@ -57532,7 +57612,7 @@ function updatePostComposerCoverField(field, value) {
   const composer = state.pages.create;
   const cover = normalizePostComposerCover(composer);
   const normalizedField = normalizeString(field);
-  if (!normalizedField || composer.pending) {
+  if (!normalizedField || composer.pending || composer.organization?.readOnly) {
     return;
   }
   if (normalizedField === "source") {
@@ -57680,9 +57760,11 @@ async function uploadPostComposerCoverImageIfNeeded(
   composer.stage = "Uploading cover";
   scheduleRender();
   try {
+    composer.assertEditorCurrent?.();
     const uploadPayload = await fetchJson("/api/uploads/create", {
       auth: true,
       method: "POST",
+      beforeRequest: composer.assertEditorCurrent,
       body: {
         type: "image",
         fileName: normalizeString(file.name) || "video-cover.jpg",
@@ -57691,10 +57773,12 @@ async function uploadPostComposerCoverImageIfNeeded(
       },
     });
     const upload = normalizeCreateUploadPayload(uploadPayload);
+    composer.assertEditorCurrent?.();
     if (!upload.uid || !upload.uploadUrl) {
       throw new Error("Cover upload session was incomplete.");
     }
     await uploadPostComposerFile(upload, file);
+    composer.assertEditorCurrent?.();
     const currentCover = normalizePostComposerCover(composer);
     currentCover.renderedUploadId = upload.uid;
     currentCover.renderedUrl = upload.deliveryUrl || upload.publicUrl || "";
@@ -58278,8 +58362,11 @@ function postComposerVideoDurationError(composer = state.pages.create) {
     return "";
   }
   if (!composer.durationKnown) {
+    if (savedMediaEditorCurrent(composer))
+      return "Could not verify saved video length. Close the editor or reopen this media.";
     return "Could not verify video length. Choose a different video.";
   }
+  if (savedMediaEditorCurrent(composer)) return "";
   if (Number(composer.durationMs) > POST_COMPOSER_MAX_VIDEO_MS) {
     return `Videos must be ${POST_COMPOSER_MAX_VIDEO_SECONDS / 60} minutes or shorter.`;
   }
@@ -58372,6 +58459,10 @@ async function setPostComposerFile(
   { source = "upload", durationMs = null } = {},
 ) {
   const composer = state.pages.create;
+  if (source !== "saved") {
+    composer.savedMediaEditor?.controller?.abort();
+    composer.savedMediaEditor = null;
+  }
   if (source !== "camera") {
     stopPostComposerCamera({ schedule: false });
   }
@@ -58445,7 +58536,7 @@ async function setPostComposerFile(
 function updatePostComposerField(field, value) {
   const composer = state.pages.create;
   const normalizedField = normalizeString(field);
-  if (!normalizedField || composer.pending) {
+  if (!normalizedField || composer.pending || composer.organization?.readOnly) {
     return;
   }
   if (
@@ -59620,6 +59711,12 @@ function postComposerCrosspostTargetDisabledReason(
   target,
   composer = state.pages.create,
 ) {
+  const filesMedia = composer.existingContent?.mediaItems;
+  if (
+    filesMedia?.length &&
+    (filesMedia.length !== 1 || filesMedia[0].mediaType !== "image")
+  )
+    return "Files crossposting supports one image per post.";
   if (!normalizeString(target.connectionId)) {
     return "Refresh this account before publishing here.";
   }
@@ -60993,9 +61090,308 @@ async function preparePostComposerSaveDownload(postId, { attempts = 12 } = {}) {
   });
 }
 
+function savedMediaEditorCurrent(composer = state.pages.create) {
+  const editor = composer.savedMediaEditor;
+  return editor?.activeOrder !== null && editor?.activeOrder !== undefined
+    ? editor.items[editor.activeOrder]
+    : null;
+}
+
+function savedMediaEditorSnapshot(composer) {
+  const cover = normalizePostComposerCover(composer);
+  return {
+    edit: structuredClone(normalizePostComposerEdit(composer)),
+    cover: {
+      ...cover,
+      imagePreviewUrl: "",
+      uploading: false,
+      error: "",
+      notice: "",
+    },
+  };
+}
+
+function savedMediaEditorSnapshotKey(snapshot) {
+  const edit = { ...snapshot.edit };
+  for (const key of [
+    "captionMode",
+    "captionGenerating",
+    "captionGenerationStage",
+    "captionGenerationError",
+    "captionGenerationModel",
+  ])
+    delete edit[key];
+  return JSON.stringify({
+    edit,
+    cover: {
+      ...snapshot.cover,
+      imageFile: snapshot.cover.imageFile
+        ? [
+            snapshot.cover.imageFile.name,
+            snapshot.cover.imageFile.size,
+            snapshot.cover.imageFile.lastModified,
+          ]
+        : null,
+      renderedUrl: "",
+    },
+  });
+}
+
+function rememberSavedMediaEditor(composer = state.pages.create) {
+  const item = savedMediaEditorCurrent(composer);
+  if (item && composer.file === item.file)
+    item.snapshot = savedMediaEditorSnapshot(composer);
+}
+
+function savedMediaEditorHasChanges(composer) {
+  const current = savedMediaEditorCurrent(composer);
+  return Boolean(
+    composer.savedMediaEditor?.items.some((item) => {
+      const snapshot =
+        item === current && composer.file === item.file
+          ? savedMediaEditorSnapshot(composer)
+          : item.snapshot;
+      return (
+        snapshot && savedMediaEditorSnapshotKey(snapshot) !== item.baseline
+      );
+    }),
+  );
+}
+
+function postComposerOrganizationAction(composer) {
+  return composer.organization?.state === "pending_approval" &&
+    savedMediaEditorHasChanges(composer)
+    ? "save"
+    : organizationPublishingPage.composerAction(composer);
+}
+
+function postComposerOrganizationActionLabel(action) {
+  return action === "approve"
+    ? "Approve and publish"
+    : action === "submit"
+      ? "Submit for approval"
+      : action === "save"
+        ? "Save edits for review"
+        : "Publish";
+}
+
+function savedMediaEditorContextCurrent(composer) {
+  const scope = currentOrganizationWorkspaceContext();
+  const author = composer.organization;
+  return (
+    state.pages.create === composer &&
+    scope?.userId === author?.userId &&
+    scope?.scopeType === author?.scopeType &&
+    scope?.scopeId === author?.scopeId &&
+    decodeRouteSegment(
+      getCurrentRoute().routeParams?.organizationDraftId || "",
+    ) === author?.draftId
+  );
+}
+
+async function openPostComposerSavedMedia(order = 0) {
+  const composer = state.pages.create;
+  if (
+    composer.pending ||
+    composer.organization?.readOnly ||
+    !savedMediaEditorContextCurrent(composer)
+  )
+    return;
+  syncPostComposerInlineTextFromDom();
+  const editor = (composer.savedMediaEditor ||= {
+    items: [],
+    activeOrder: null,
+    controller: null,
+  });
+  rememberSavedMediaEditor(composer);
+  composer.pending = true;
+  composer.error = "";
+  composer.stage = "Opening saved media";
+  editor.controller = new AbortController();
+  scheduleRender();
+  try {
+    const result = await organizationPublishingPage.editableMedia(composer);
+    if (!savedMediaEditorContextCurrent(composer)) return;
+    const previous = new Map(
+      editor.items.map((item) => [item.sourceKey, item]),
+    );
+    if (
+      editor.items.length &&
+      (editor.items.length !== result.items.length ||
+        result.items.some(
+          (item) => previous.get(item.sourceKey)?.order !== item.order,
+        ))
+    )
+      throw new Error(
+        "The saved media changed. Reopen the latest draft before editing.",
+      );
+    editor.items = result.items.map((source) => {
+      const cached = previous.get(source.sourceKey);
+      return {
+        ...source,
+        recipe: cached?.recipe || source.recipe || {},
+        originalRecipe: source.recipe || {},
+        ...(cached
+          ? {
+              file: cached.file,
+              snapshot: cached.snapshot,
+              baseline: cached.baseline,
+            }
+          : {}),
+      };
+    });
+    const item =
+      editor.items[
+        Math.max(0, Math.min(editor.items.length - 1, Number(order) || 0))
+      ];
+    if (!item.file)
+      item.file = await downloadOrganizationMediaSource(item, {
+        signal: editor.controller.signal,
+      });
+    if (!item.file.type.startsWith(`${item.mediaType}/`))
+      throw new Error(
+        "The saved media format changed. Reopen the latest draft.",
+      );
+    if (!savedMediaEditorContextCurrent(composer)) return;
+    editor.activeOrder = item.order;
+    await setPostComposerFile(item.file, {
+      source: "saved",
+      durationMs: item.durationMs,
+    });
+    if (!savedMediaEditorContextCurrent(composer)) return;
+    const seed = item.snapshot || organizationMediaEditorSeed(item.recipe);
+    composer.edit = createPostComposerEditState(seed.edit);
+    composer.cover = createPostComposerCoverState(seed.cover);
+    composer.cover.imageFile = seed.cover?.imageFile || null;
+    composer.cover.renderedUrl =
+      seed.cover?.renderedUploadId &&
+      seed.cover.renderedUploadId !== item.originalRecipe.cover?.sourceUploadId
+        ? seed.cover.renderedUrl || ""
+        : item.coverSourceUrl || seed.cover?.renderedUrl || "";
+    if (composer.cover.imageFile)
+      composer.cover.imagePreviewUrl = URL.createObjectURL(
+        composer.cover.imageFile,
+      );
+    item.durationMs = composer.durationMs;
+    item.snapshot = savedMediaEditorSnapshot(composer);
+    if (!item.baseline)
+      item.baseline = savedMediaEditorSnapshotKey(item.snapshot);
+    composer.notice = `Editing ${item.order + 1} of ${editor.items.length}. The original media is retained.`;
+  } catch (error) {
+    if (savedMediaEditorContextCurrent(composer) && error.name !== "AbortError")
+      composer.error = error.message;
+  } finally {
+    editor.controller = null;
+    if (state.pages.create === composer) {
+      composer.pending = false;
+      composer.stage = "";
+      scheduleRender();
+    }
+  }
+}
+
+function closePostComposerSavedMedia() {
+  const composer = state.pages.create;
+  if (composer.pending) return;
+  rememberSavedMediaEditor(composer);
+  revokePostComposerPreview(composer);
+  if (composer.savedMediaEditor) composer.savedMediaEditor.activeOrder = null;
+  composer.file = null;
+  composer.source = "";
+  composer.previewUrl =
+    composer.existingContent?.imageUrl ||
+    composer.existingContent?.mediaUrl ||
+    composer.existingContent?.videoUrl ||
+    "";
+  composer.mediaType = composer.existingContent?.type || "image";
+  composer.clips = [];
+  composer.durationMs = null;
+  composer.durationKnown = false;
+  composer.edit = createPostComposerEditState();
+  composer.cover = createPostComposerCoverState();
+  composer.notice =
+    "Media edits are kept in this draft review. Save or submit when ready.";
+  scheduleRender();
+}
+
+async function prepareSavedMediaEditorRecipes(composer) {
+  rememberSavedMediaEditor(composer);
+  for (const item of composer.savedMediaEditor?.items || []) {
+    if (
+      !item.snapshot ||
+      savedMediaEditorSnapshotKey(item.snapshot) === item.baseline
+    )
+      continue;
+    if (!savedMediaEditorContextCurrent(composer))
+      throw new Error("The active account changed. Reopen this draft.");
+    const editing = {
+      ...composer,
+      file: item.file,
+      mediaType: item.mediaType,
+      durationMs: item.durationMs,
+      clips: [{ durationMs: item.durationMs || 0 }],
+      edit: item.snapshot.edit,
+      cover: item.snapshot.cover,
+    };
+    editing.assertEditorCurrent = () => {
+      if (!savedMediaEditorContextCurrent(composer))
+        throw new Error("The active account changed. Reopen this draft.");
+    };
+    composer.stage = `Preparing media ${item.order + 1}`;
+    await uploadPostComposerCoverImageIfNeeded(editing);
+    if (!savedMediaEditorContextCurrent(composer))
+      throw new Error("The active account changed. Reopen this draft.");
+    const range = postComposerTrimRange(editing);
+    const before = JSON.parse(item.baseline);
+    const after = JSON.parse(savedMediaEditorSnapshotKey(item.snapshot));
+    const changed = (predicate) =>
+      JSON.stringify(
+        Object.fromEntries(
+          Object.entries(before.edit).filter(([key]) => predicate(key)),
+        ),
+      ) !==
+      JSON.stringify(
+        Object.fromEntries(
+          Object.entries(after.edit).filter(([key]) => predicate(key)),
+        ),
+      );
+    item.recipe = organizationMediaEditorRecipe(item.recipe, {
+      changes: {
+        trim: changed((key) => key.startsWith("trim")),
+        overlay: changed(
+          (key) => key === "textOverlayEnabled" || key.startsWith("overlay"),
+        ),
+        captions: changed((key) => key.startsWith("caption")),
+        cover: JSON.stringify(before.cover) !== JSON.stringify(after.cover),
+      },
+      trim: editing.edit.trimEnabled
+        ? { startMs: Math.round(range.startMs), endMs: Math.round(range.endMs) }
+        : null,
+      editTimeline: buildPostComposerEditTimeline(editing),
+      cover: postComposerCoverPayload(editing),
+      coverFrameMs: postComposerCoverFrameMs(editing),
+    });
+    item.snapshot = savedMediaEditorSnapshot(editing);
+  }
+}
+
 function organizationComposerContent(composer, media = {}) {
   const existing = { ...(composer.existingContent || {}) };
-  if (composer.file) {
+  const savedEditor = composer.savedMediaEditor?.items.length;
+  if (savedEditor) {
+    for (const key of [
+      "trim",
+      "trimStartMs",
+      "trimEndMs",
+      "editTimeline",
+      "cover",
+      "coverFrameMs",
+      "coverSpec",
+      "imageCrop",
+    ])
+      delete existing[key];
+  }
+  if (composer.file && !savedEditor) {
     for (const key of [
       "cfUid",
       "imageKey",
@@ -61028,7 +61424,14 @@ function organizationComposerContent(composer, media = {}) {
   return {
     ...existing,
     ...media,
-    type: composer.mediaType,
+    type: savedEditor ? composer.existingContent.type : composer.mediaType,
+    ...(savedEditor
+      ? {
+          mediaEdits: composer.savedMediaEditor.items.map(
+            ({ order, sourceKey, recipe }) => ({ order, sourceKey, recipe }),
+          ),
+        }
+      : {}),
     description: normalizeString(composer.description),
     visibility: composer.visibility,
     audienceGroupIds:
@@ -61047,7 +61450,7 @@ function organizationComposerContent(composer, media = {}) {
 
 function textOrganizationComposerAction(formData, composer) {
   if (formData.get("organizationAction") === "save") return "save";
-  return organizationPublishingPage.composerAction(composer) || "save";
+  return postComposerOrganizationAction(composer) || "save";
 }
 
 async function submitPostComposer(formData) {
@@ -61055,6 +61458,7 @@ async function submitPostComposer(formData) {
   if (composer.pending) {
     return;
   }
+  syncPostComposerInlineTextFromDom();
   if (composer.organization?.permissions.hideAttribution)
     composer.hideActorAttribution = formData.has("hideActorAttribution");
   updatePostComposerField("description", formData.get("description"));
@@ -61133,11 +61537,16 @@ async function submitPostComposer(formData) {
   }
 
   const organizationAction = textOrganizationComposerAction(formData, composer);
-  if (composer.organization && composer.existingContent && !composer.file) {
+  if (
+    composer.organization &&
+    composer.existingContent &&
+    (!composer.file || composer.savedMediaEditor?.items.length)
+  ) {
     composer.pending = true;
     composer.error = "";
     scheduleRender();
     try {
+      await prepareSavedMediaEditorRecipes(composer);
       await organizationPublishingPage.saveComposer(
         composer,
         organizationComposerContent(composer),
@@ -64039,6 +64448,61 @@ async function updateSettingsSocialConsent(connectionId, allow) {
   }
 }
 
+async function updateSettingsSocialPublicTarget(
+  connectionId,
+  targetId,
+  visible,
+) {
+  const scope = currentOrganizationWorkspaceContext();
+  const social = activeSocialResource();
+  if (
+    scope?.scopeType !== "coalition" ||
+    !social.canManage ||
+    social.actionPendingKey
+  )
+    return;
+  const connection = social.connections.find(
+    (item) => item.connectionId === connectionId,
+  );
+  const target = connection?.targets.find((item) => item.targetId === targetId);
+  if (!target?.canShowOnPublicProfile) return;
+  const ids = connection.targets
+    .filter((item) =>
+      item.targetId === targetId ? visible : item.publicProfileVisible,
+    )
+    .map((item) => item.targetId);
+  const apiBase = activeSocialApiBase();
+  const isCurrent = () =>
+    activeSocialResource() === social &&
+    currentOrganizationWorkspaceContext()?.userId === scope.userId;
+  social.actionPendingKey = `public-profile:${connectionId}:${targetId}`;
+  social.error = "";
+  scheduleRender();
+  try {
+    await fetchJson(`${apiBase}/${encodeURIComponent(connectionId)}`, {
+      auth: true,
+      method: "PATCH",
+      body: { publicProfileTargetIds: ids },
+    });
+    publicCoalitionProfile.invalidate(scope.scopeId);
+    if (!isCurrent()) return;
+    showToast(
+      visible ? "Public profile link added." : "Public profile link removed.",
+    );
+    await loadSettingsSocialConnections({ refresh: true });
+  } catch (error) {
+    if (!isCurrent()) return;
+    social.error = settingsErrorMessage(
+      error,
+      "Public profile link update failed.",
+    );
+    showToast(social.error);
+  } finally {
+    social.actionPendingKey = "";
+    if (isCurrent()) scheduleRender();
+  }
+}
+
 async function disconnectSettingsSocialConnection(connectionId) {
   const social = activeSocialResource();
   const normalizedConnectionId = normalizeString(connectionId);
@@ -64604,6 +65068,10 @@ async function loadCurrentRoute({ refresh = false } = {}) {
   }
   if (routeKey === ROUTE_KEY_POST_VIEW) {
     scheduleRender();
+    return;
+  }
+  if (routeKey === ROUTE_KEY_PUBLIC_COALITION_PROFILE) {
+    await publicCoalitionProfile.load();
     return;
   }
   if (routeKey === ROUTE_KEY_CREATE) {
@@ -66970,29 +67438,6 @@ function renderFeedPostIssueTags(item, { compact = false } = {}) {
   </div>`;
 }
 
-function renderPostMediaUsageBadges(mediaItem) {
-  const badges = visibleMediaUsageBadges(
-    mediaItem || {},
-    window.location.origin,
-  ).slice(0, 4);
-  if (!badges.length) {
-    return "";
-  }
-  return `<div class="shared-feed-post__provenance" data-playback-control="1" aria-label="Published posts using this media">
-    ${badges
-      .map((badge) => {
-        const badgeUrl = normalizeUrl(badge.badgeUrl);
-        const content = `${
-          badgeUrl ? `<img src="${escapeHtml(badgeUrl)}" alt="" />` : ""
-        }<span>${escapeHtml(badge.label)}</span>`;
-        return badge.path
-          ? `<a href="${escapeHtml(badge.path)}" aria-label="View published post by ${escapeHtml(badge.label)}">${content}</a>`
-          : `<span class="shared-feed-post__provenance-badge">${content}</span>`;
-      })
-      .join("")}
-  </div>`;
-}
-
 function renderPostCarouselControls(item, mediaIndex, mediaCount) {
   if (mediaCount < 2) {
     return "";
@@ -67064,9 +67509,12 @@ function renderPostItem(item, index) {
     item.authorDisplayName.slice(0, 1).toUpperCase() || "P",
   );
   const followBadge =
-    item.authorUserId && !item.isFollowing
-      ? `<button class="shared-feed-avatar__follow" data-action="follow-author" data-post-id="${escapeHtml(item.postId)}" aria-label="Follow ${escapeHtml(item.authorDisplayName)}">+</button>`
+    (item.authorUserId || item.authorCoalitionId) && !item.isFollowing
+      ? `<button class="shared-feed-avatar__follow" data-action="follow-author" data-post-id="${escapeHtml(item.postId)}" aria-label="Follow ${escapeHtml(item.authorDisplayName)}"${disabledAttr(item.authorCoalitionId && publicCoalitionProfile.isFollowPending(item.authorCoalitionId))}>+</button>`
       : "";
+  const authorProfileAction = item.authorCoalitionId
+    ? `data-action="post-author-coalition" data-post-id="${escapeHtml(item.postId)}"`
+    : `data-action="profile" data-user-id="${escapeHtml(item.authorUserId)}"`;
   const mediaMarkup =
     item.voterGuideAttachment
       ? renderVoterGuidePostCard(item.voterGuideAttachment)
@@ -67128,14 +67576,13 @@ function renderPostItem(item, index) {
       <div class="shared-feed-post__frame${isCarousel ? " shared-feed-post__frame--carousel" : ""}"${hasVideoMedia ? ' data-action="toggle-play"' : ""} data-post-id="${escapeHtml(item.postId)}"${isCarousel ? ` data-post-carousel tabindex="0" role="region" aria-roledescription="carousel" aria-label="Post media carousel, item ${mediaIndex + 1} of ${mediaItems.length}"` : ""}>
         ${mediaMarkup}
         <div class="shared-feed-post__overlay shared-feed-post__overlay--gradient${isExpanded ? " is-expanded" : ""}"></div>
-        ${renderPostMediaUsageBadges(mediaItem)}
         ${renderPostCarouselControls(item, mediaIndex, mediaItems.length)}
         <div class="shared-feed-post__overlay shared-feed-post__overlay--chrome">
           ${duration}
           <div class="shared-feed-post__content">
             <div class="shared-feed-post__copy" data-playback-control="1">
               <div class="shared-feed-post__author-block">
-                <button class="shared-feed-post__author" data-action="profile" data-user-id="${escapeHtml(item.authorUserId)}">${escapeHtml(item.authorDisplayName)}</button>
+                <button class="shared-feed-post__author" ${authorProfileAction}>${escapeHtml(item.authorDisplayName)}</button>
                 ${
                   authorMeta
                     ? `<div class="shared-feed-post__author-meta">${authorMeta}</div>`
@@ -67155,7 +67602,7 @@ function renderPostItem(item, index) {
           </div>
           <div class="shared-feed-post__actions" data-playback-control="1">
             <div class="shared-feed-avatar">
-              <button class="shared-feed-avatar__button" data-action="profile" data-user-id="${escapeHtml(item.authorUserId)}">
+              <button class="shared-feed-avatar__button" ${authorProfileAction} aria-label="View ${escapeHtml(item.authorDisplayName)}">
                 ${
                   item.authorAvatarUrl
                     ? `<img src="${escapeHtml(item.authorAvatarUrl)}" alt="${escapeHtml(item.authorDisplayName)}" />`
@@ -69519,7 +69966,7 @@ function renderPostComposerTimeline(composer) {
         <span>Timeline</span>
         <strong>${escapeHtml(durationMs ? formatComposerDuration(durationMs) : "0:00")} / ${escapeHtml(modeLabel)}</strong>
       </div>
-      ${composer.file ? `<button class="shared-feed-chip" type="button" data-action="post-composer-clear-media"${disabledAttr(composer.pending)}>${renderIcon("trash")} <span>Delete clip</span></button>` : ""}
+      ${composer.file && !savedMediaEditorCurrent(composer) ? `<button class="shared-feed-chip" type="button" data-action="post-composer-clear-media"${disabledAttr(composer.pending)}>${renderIcon("trash")} <span>Delete clip</span></button>` : ""}
     </div>
     <i class="shared-create-timeline__track"><b style="width:${escapeHtml(progress.toFixed(2))}%"></b></i>
     ${
@@ -69650,6 +70097,84 @@ function renderPostComposerTextPreviewOverlay(composer) {
     `--overlay-bg:${escapeHtml(hasFill || "#000000")}`,
   ].join(";");
   return `<span class="shared-create-text-overlay${hasFill ? " has-fill" : ""}" style="${style}">${escapeHtml(overlay.text)}</span>`;
+}
+
+function syncPostComposerInlineTextFromDom() {
+  for (const name of [
+    "cover.titleText",
+    "edit.overlayText",
+    "edit.captionText",
+    "teleprompter.script",
+  ]) {
+    const field = root?.querySelector(`[data-create-field="${name}"]`);
+    if (field && !field.disabled) updatePostComposerField(name, field.value);
+  }
+}
+
+/** Update text previews without replacing the input being edited or its next action target. */
+function syncPostComposerInlineTextDom(fieldName) {
+  if (
+    ![
+      "cover.titleText",
+      "edit.overlayText",
+      "edit.captionText",
+      "teleprompter.script",
+    ].includes(fieldName)
+  )
+    return false;
+  const composer = state.pages.create;
+  if (composer.organization && !composer.pending) {
+    const primary = root?.querySelector(
+      'button[type="submit"][name="organizationAction"].shared-feed-chip--primary',
+    );
+    if (primary) {
+      primary.value = postComposerOrganizationAction(composer);
+      primary.textContent = postComposerOrganizationActionLabel(primary.value);
+    }
+  }
+  const overlay = (parentSelector, selector, markup) => {
+    const parent = root?.querySelector(parentSelector);
+    const previous = parent?.querySelector(selector);
+    if (previous) previous.outerHTML = markup;
+    else if (markup) parent?.insertAdjacentHTML("beforeend", markup);
+  };
+  if (fieldName === "cover.titleText")
+    overlay(
+      ".shared-create-cover-preview",
+      ".shared-create-cover-overlay",
+      renderPostComposerCoverOverlay(normalizePostComposerCover(composer)),
+    );
+  if (fieldName === "edit.overlayText")
+    overlay(
+      ".shared-create-preview-frame",
+      ".shared-create-text-overlay",
+      renderPostComposerTextPreviewOverlay(composer),
+    );
+  if (fieldName === "edit.captionText") {
+    overlay(
+      ".shared-create-preview-frame",
+      ".shared-create-caption-overlay",
+      renderPostComposerCaptionPreviewOverlay(composer),
+    );
+    overlay(
+      ".shared-create-caption-transcript",
+      ".shared-create-caption-rows, .shared-create-caption-empty",
+      renderPostComposerCaptionRows(composer),
+    );
+  }
+  if (fieldName === "teleprompter.script") {
+    const teleprompter = normalizePostComposerTeleprompter(composer);
+    const enabled = root?.querySelector(
+      '[data-create-field="teleprompter.enabled"]',
+    );
+    if (enabled) enabled.checked = teleprompter.enabled;
+    overlay(
+      ".shared-create-camera",
+      ".shared-create-teleprompter-overlay",
+      renderPostComposerTeleprompterOverlay(composer),
+    );
+  }
+  return true;
 }
 
 function renderPostComposerCaptionRows(composer) {
@@ -70122,6 +70647,7 @@ function postComposerVisibilityCopy(visibility) {
 }
 
 function renderPostComposerTopicChips(composer) {
+  const pending = composer.pending || composer.organization?.readOnly;
   const issueIds = readPostComposerIssueIds(composer.issueIds);
   const issueMap = postComposerIssueMap(composer);
   if (!issueIds.length) {
@@ -70129,7 +70655,7 @@ function renderPostComposerTopicChips(composer) {
       <span>${renderIcon("tag")}</span>
       <div>
         <p>Add up to ${escapeHtml(formatCount(POST_COMPOSER_MAX_HASHTAGS))} issue tags so the post lands in the right civic context.</p>
-        <button class="shared-feed-chip shared-feed-chip--primary" type="button" data-action="post-composer-topic-picker-toggle" data-open="true"${disabledAttr(composer.pending)}>${renderIcon("search")} <span>Choose topics</span></button>
+        <button class="shared-feed-chip shared-feed-chip--primary" type="button" data-action="post-composer-topic-picker-toggle" data-open="true"${disabledAttr(pending)}>${renderIcon("search")} <span>Choose topics</span></button>
       </div>
     </div>`;
   }
@@ -70138,7 +70664,7 @@ function renderPostComposerTopicChips(composer) {
       .map((issueId) => {
         const issue = issueMap.get(issueId);
         const label = issue?.label || humanizeLabel(issueId) || issueId;
-        return `<button class="shared-create-topic-chip" type="button" data-action="post-composer-topic-remove" data-issue-id="${escapeHtml(issueId)}"${disabledAttr(composer.pending)} title="${escapeHtml(`Remove ${label}`)}">
+        return `<button class="shared-create-topic-chip" type="button" data-action="post-composer-topic-remove" data-issue-id="${escapeHtml(issueId)}"${disabledAttr(pending)} title="${escapeHtml(`Remove ${label}`)}">
           ${renderIcon("tag")} <span>${escapeHtml(label)}</span> <small>${renderIcon("close")}</small>
         </button>`;
       })
@@ -70393,7 +70919,9 @@ function renderPostComposerOptionsPanel(composer, pending) {
         title: "Save to this device",
         copy: saveAvailable
           ? "Prepare a watermarked video download after publishing."
-          : "Available after adding a video.",
+          : composer.organization
+            ? "Available for personal video posts."
+            : "Available after adding a video.",
         icon: "download",
         pending,
         disabled: !saveAvailable,
@@ -70528,6 +71056,7 @@ function renderPostComposerYouTubeFields(composer, pending) {
 }
 
 function renderPostComposerCrosspostPanel(composer) {
+  const pending = composer.pending || composer.organization?.readOnly;
   const visibility = normalizePostComposerVisibility(composer.visibility);
   const social = activeSocialResource();
   const crosspost = composer.organization
@@ -70607,11 +71136,7 @@ function renderPostComposerCrosspostPanel(composer) {
         ? `<div class="shared-create-crosspost-targets">
             ${targets
               .map((target) =>
-                renderPostComposerCrosspostTarget(
-                  target,
-                  composer,
-                  composer.pending,
-                ),
+                renderPostComposerCrosspostTarget(target, composer, pending),
               )
               .join("")}
           </div>`
@@ -70625,7 +71150,7 @@ function renderPostComposerCrosspostPanel(composer) {
         ? '<div class="shared-create-inline-status">No publishing targets are synced yet. Connect or refresh an account to make targets selectable.</div>'
         : ""
     }
-    ${renderPostComposerYouTubeFields(composer, composer.pending)}
+    ${renderPostComposerYouTubeFields(composer, pending)}
     ${
       !postComposerHasSelectedYouTubeTarget(composer) &&
       (defaults.youtubeTitle || defaults.youtubePrivacy)
@@ -70661,16 +71186,38 @@ function renderPostComposerReviewPanel(composer, pending) {
   </div>`;
 }
 
+function renderPostComposerSavedMediaControls(composer, pending) {
+  if (
+    !composer.organization?.draftId ||
+    !composer.existingContent ||
+    composer.organization.readOnly
+  )
+    return "";
+  const editor = composer.savedMediaEditor;
+  const items = editor?.items.length
+    ? editor.items
+    : composer.existingContent.mediaItems?.length
+      ? composer.existingContent.mediaItems
+      : [{ mediaType: composer.existingContent.type || "image" }];
+  return `<section class="shared-create-saved-media"><strong>Saved media editor</strong><p>Open an item to edit this post. Original media and collection order are retained.</p><div class="shared-create-actions" role="group" aria-label="Saved media editor targets">${items.map((item, order) => `<button class="shared-feed-chip${editor?.activeOrder === order ? " shared-feed-chip--primary" : ""}" type="button" data-action="post-composer-saved-media-open" data-media-order="${order}" aria-pressed="${editor?.activeOrder === order}"${disabledAttr(pending)}>Edit media ${order + 1}: ${escapeHtml(item.mediaType === "video" ? "Video" : "Image")}</button>`).join("")}</div></section>`;
+}
+
 function renderPostComposerPage() {
   const composer = state.pages.create;
+  if (currentOrganizationWorkspaceContext() && !composer.organization) {
+    return `<section class="shared-page shared-create-page">${renderTopChrome()}<div class="shared-page__content">${composer.error ? `<div class="shared-page__error" role="alert">${escapeHtml(composer.error)}<button class="shared-feed-chip" type="button" data-action="refresh-current-route">Try again</button></div>` : '<div class="shared-page__loading" role="status">Checking organization access…</div>'}</div></section>`;
+  }
   const fileName = normalizeString(composer.file?.name);
   const fileSize = formatComposerFileSize(composer.file?.size);
   const hasMedia = Boolean(composer.file || composer.existingContent);
   const pending = composer.pending || composer.organization?.readOnly;
   const mediaLocked =
-    pending || Boolean(composer.existingContent?.mediaItems?.length);
-  const organizationAction =
-    organizationPublishingPage.composerAction(composer);
+    pending ||
+    Boolean(
+      composer.existingContent?.mediaItems?.length ||
+        composer.savedMediaEditor?.items.length,
+    );
+  const organizationAction = postComposerOrganizationAction(composer);
   const camera = composer.camera;
   const mediaTypeLabel = postComposerMediaLabel(composer.mediaType);
   const durationLabel =
@@ -70707,6 +71254,7 @@ function renderPostComposerPage() {
       </section>
       <form class="shared-create-layout" data-route-form="post-create">
         <section class="shared-create-panel shared-create-panel--media">
+          ${renderPostComposerSavedMediaControls(composer, pending)}
           ${mediaLocked ? "" : renderPostComposerCaptureModeStrip(composer)}
           <fieldset class="shared-create-source-row" style="border:0;padding:0;min-width:0"${disabledAttr(mediaLocked)}>
             <label class="shared-feed-chip shared-create-file-chip${pending || camera.active ? " is-disabled" : ""}">
@@ -70729,14 +71277,14 @@ function renderPostComposerPage() {
             </div>
             ${
               composer.file
-                ? `<button class="shared-feed-chip" type="button" data-action="post-composer-clear-media"${disabledAttr(pending)}>${renderIcon("close")} <span>Remove</span></button>`
+                ? `<button class="shared-feed-chip" type="button" data-action="${savedMediaEditorCurrent(composer) ? "post-composer-saved-media-close" : "post-composer-clear-media"}"${disabledAttr(pending)}>${renderIcon("close")} <span>${savedMediaEditorCurrent(composer) ? "Close editor" : "Remove"}</span></button>`
                 : ""
             }
           </div>
           ${composer.existingContent && !composer.file ? "" : `${renderPostComposerTimeline(composer)}${renderPostComposerTrimPanel(composer, pending)}${renderPostComposerCaptionsPanel(composer, pending)}${renderPostComposerTextOverlayPanel(composer, pending)}${renderPostComposerCoverPanel(composer, pending)}`}
           <div class="shared-create-upload-note">
             <span>${renderIcon("shield")}</span>
-            <p>Media publishes through the same upload and post pipeline as the mobile app.</p>
+            <p>${composer.savedMediaEditor?.items.length ? "Media edits apply to this draft. Save or submit the reviewed post when ready; the original media is retained." : composer.existingContent && !composer.organization?.readOnly ? "Open saved media in the editor to adjust this post without uploading the original again." : composer.existingContent?.mediaItems?.length ? "Create a revision to edit published media. Failed source media must be updated in Files before creating a new draft." : "Media publishes through the same upload and post pipeline as the mobile app."}</p>
           </div>
           ${composer.existingContent && !composer.file ? "" : renderPostComposerTeleprompterPanel(composer, pending)}
         </section>
@@ -70758,7 +71306,7 @@ function renderPostComposerPage() {
           }
           <div class="shared-create-actions">
             ${composer.organization ? `<button class="shared-feed-chip" type="submit" name="organizationAction" value="save"${disabledAttr(!canPublish)}>Save draft</button>` : ""}
-            <button class="shared-feed-chip shared-feed-chip--primary" type="submit" name="organizationAction" value="${escapeHtml(organizationAction)}"${disabledAttr(!canPublish || (composer.organization && !organizationAction))}>${escapeHtml(composer.pending ? composer.stage || "Saving…" : composer.organization ? (organizationAction === "approve" ? "Approve and publish" : organizationAction === "submit" ? "Submit for approval" : "Publish") : `Publish ${hasMedia ? mediaTypeLabel : "post"}`)}</button>
+            <button class="shared-feed-chip shared-feed-chip--primary" type="submit" name="organizationAction" value="${escapeHtml(organizationAction)}"${disabledAttr(!canPublish || (composer.organization && !organizationAction))}>${escapeHtml(composer.pending ? composer.stage || "Saving…" : composer.organization ? postComposerOrganizationActionLabel(organizationAction) : `Publish ${hasMedia ? mediaTypeLabel : "post"}`)}</button>
             ${composer.organization ? organizationPublishingPage.renderDraftActions(composer) : ""}
             ${
               createdRoute
@@ -73755,6 +74303,7 @@ function renderMediaThumbnailGrid(
     getMediaUrl,
     getAltText,
     getOverlayText,
+    getOverlayRoute,
     getPlaceholderLabel,
     getDetailAction,
     getCornerAction,
@@ -73775,6 +74324,7 @@ function renderMediaThumbnailGrid(
       const route = normalizeString(getRoute?.(item));
       const mediaUrl = normalizeUrl(getMediaUrl?.(item));
       const overlayText = normalizeString(getOverlayText?.(item));
+      const overlayRoute = normalizeString(getOverlayRoute?.(item));
       const altText = normalizeString(getAltText?.(item)) || "Media item";
       const overlayIsBare =
         typeof isOverlayBare === "function" ? isOverlayBare(item) : overlayBare;
@@ -73834,23 +74384,26 @@ function renderMediaThumbnailGrid(
         altText.slice(0, 1).toUpperCase() ||
         "M";
 
+      const overlayClass = `shared-media-tile__overlay${overlayIsBare ? " shared-media-tile__overlay--bare" : ""}${detailActionHtml ? " shared-media-tile__overlay--has-action" : ""}${engagementActionHtml ? " shared-media-tile__overlay--has-engagement" : ""}`;
+      const overlay = overlayText
+        ? overlayRoute
+          ? `<a class="${overlayClass} shared-media-tile__author" href="${escapeHtml(overlayRoute)}" data-action="navigate" data-route="${escapeHtml(overlayRoute)}">${escapeHtml(overlayText)}</a>`
+          : `<span class="${overlayClass}">${escapeHtml(overlayText)}</span>`
+        : "";
       const tile = `<button class="shared-media-tile" type="button" data-action="navigate" data-route="${escapeHtml(route)}" aria-label="${escapeHtml(altText)}">
         ${
           mediaUrl
             ? `<img class="shared-media-tile__image" src="${escapeHtml(mediaUrl)}" alt="${escapeHtml(altText)}" loading="lazy" />`
             : `<div class="shared-media-tile__placeholder" aria-hidden="true">${escapeHtml(placeholderLabel)}</div>`
         }
-        ${
-          overlayText
-            ? `<span class="shared-media-tile__overlay${overlayIsBare ? " shared-media-tile__overlay--bare" : ""}${detailActionHtml ? " shared-media-tile__overlay--has-action" : ""}${engagementActionHtml ? " shared-media-tile__overlay--has-engagement" : ""}">${escapeHtml(overlayText)}</span>`
-            : ""
-        }
+        ${overlayRoute ? "" : overlay}
       </button>`;
-      return detailActionHtml ||
+      return overlayRoute ||
+        detailActionHtml ||
         cornerActionHtml ||
         engagementActionHtml ||
         supplementalHtml
-        ? `<article class="shared-media-tile-shell">${tile}${cornerActionHtml}${supplementalHtml ? `<div class="shared-media-tile__supplemental">${supplementalHtml}</div>` : ""}<div class="shared-media-tile__actions">${detailActionHtml}</div>${engagementActionHtml}</article>`
+        ? `<article class="shared-media-tile-shell">${tile}${overlayRoute ? overlay : ""}${cornerActionHtml}${supplementalHtml ? `<div class="shared-media-tile__supplemental">${supplementalHtml}</div>` : ""}<div class="shared-media-tile__actions">${detailActionHtml}</div>${engagementActionHtml}</article>`
         : tile;
     })
     .join("")}</div>`;
@@ -74418,6 +74971,10 @@ function renderFeedOverviewPage() {
           }
           return item.authorDisplayName || item.previewTitle || "Post";
         },
+        getOverlayRoute: (item) =>
+          item.authorCoalitionId
+            ? publicCoalitionProfilePath(item.authorCoalitionId)
+            : "",
         getCornerAction: (item) =>
           item.kind === "post" && item.postId
             ? {
@@ -76466,6 +77023,74 @@ function renderCandidateDonationFlowModal() {
   </div>`;
 }
 
+function renderPublicProfileIdentity({
+  avatarUrl,
+  displayName,
+  eyebrow,
+  description,
+  metadata = "",
+  links = [],
+}) {
+  return `<div class="shared-page__hero">
+    ${
+      avatarUrl
+        ? `<img class="shared-page__hero-avatar" src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(displayName)}" />`
+        : `<div class="shared-page__hero-avatar shared-page__hero-avatar--placeholder">${escapeHtml(displayName.slice(0, 1).toUpperCase() || "C")}</div>`
+    }
+    <div>
+      <p class="shared-page__eyebrow">${escapeHtml(eyebrow)}</p>
+      <h1>${escapeHtml(displayName)}</h1>
+      ${description ? `<p>${escapeHtml(description)}</p>` : ""}
+      ${metadata ? `<div class="shared-card__meta">${metadata}</div>` : ""}
+      ${renderProfileLinkChips({ links }, { showIcons: true })}
+    </div>
+  </div>`;
+}
+
+function renderPublicProfilePosts(posts, emptyMessage = "No posts yet.") {
+  return renderMediaThumbnailGrid(posts, {
+    emptyMessage,
+    getRoute: (item) =>
+      item.postId ? `/posts/${encodeURIComponent(item.postId)}` : "",
+    getMediaUrl: (item) => item.posterUrl || item.imageUrl,
+    getAltText: (item) =>
+      item.previewTitle || item.caption || item.authorDisplayName || "Post",
+    getOverlayText: (item) =>
+      `${formatCount(item.likesCount)} like${Number(item.likesCount) === 1 ? "" : "s"}`,
+    getPlaceholderLabel: () => "P",
+    overlayBare: true,
+  });
+}
+
+function candidatePublicProfileLinks(socials = {}) {
+  const socialBases = {
+    facebook: "https://facebook.com/",
+    threads: "https://www.threads.net/@",
+    bluesky: "https://bsky.app/profile/",
+    instagram: "https://instagram.com/",
+    tiktok: "https://tiktok.com/@",
+    x: "https://x.com/",
+    youtube: "https://www.youtube.com/@",
+  };
+  return ["phone", "email", "website", ...Object.keys(socialBases)]
+    .map((type) => {
+      const value = normalizeString(
+        socials[type] || (type === "x" ? socials.twitter : ""),
+      );
+      const handle = value.replace(/^@+/u, "");
+      return {
+        type,
+        url:
+          socialBases[type] && value && !/^https?:\/\//iu.test(value)
+            ? handle
+              ? `${socialBases[type]}${handle}`
+              : ""
+            : value,
+      };
+    })
+    .filter((link) => link.url);
+}
+
 function renderCandidateDetailPage() {
   const detail = state.pages.candidates.detail;
   const candidate = detail.item;
@@ -76489,27 +77114,16 @@ function renderCandidateDetailPage() {
         <button class="shared-feed-chip" type="button" data-action="navigate" data-route="${isSettingsEditRoute ? "/settings" : "/candidates"}">${isSettingsEditRoute ? "Back to settings" : "Back to candidates"}</button>
       </div>
       <div class="shared-page__header shared-page__header--hero">
-        <div class="shared-page__hero">
-          ${
-            candidate.avatarUrl
-              ? `<img class="shared-page__hero-avatar" src="${escapeHtml(candidate.avatarUrl)}" alt="${escapeHtml(candidate.displayName)}" />`
-              : `<div class="shared-page__hero-avatar shared-page__hero-avatar--placeholder">${escapeHtml(candidate.displayName.slice(0, 1).toUpperCase() || "C")}</div>`
-          }
-          <div>
-            <p class="shared-page__eyebrow">${escapeHtml(levelLabel || "Candidate")}</p>
-            <h1>${escapeHtml(candidate.displayName)}</h1>
-            <p>${escapeHtml(candidate.bio || "Candidate page")}</p>
-            <div class="shared-card__meta">
-              ${districtLabel ? `<span>${escapeHtml(districtLabel)}</span>` : ""}
-              <span>${escapeHtml(formatCount(candidate.followersCount))} followers</span>
-              ${
-                candidate.tags.length
-                  ? `<span>${escapeHtml(candidate.tags.join(", "))}</span>`
-                  : ""
-              }
-            </div>
-          </div>
-        </div>
+        ${renderPublicProfileIdentity({
+          avatarUrl: candidate.avatarUrl,
+          displayName: candidate.displayName,
+          eyebrow: levelLabel || "Candidate",
+          description: candidate.bio || "Candidate page",
+          metadata: `${districtLabel ? `<span>${escapeHtml(districtLabel)}</span>` : ""}
+            <span>${escapeHtml(formatCount(candidate.followersCount))} followers</span>
+            ${candidate.tags.length ? `<span>${escapeHtml(candidate.tags.join(", "))}</span>` : ""}`,
+          links: candidatePublicProfileLinks(socials),
+        })}
         <div class="shared-card__actions">
           <button class="shared-feed-chip shared-feed-chip--primary" data-action="candidate-follow" data-candidate-id="${escapeHtml(candidate.candidateId)}" data-official-id="${escapeHtml(officialId)}">${candidate.isFollowing ? "Following" : "Follow"}</button>
           ${
@@ -76530,11 +77144,6 @@ function renderCandidateDetailPage() {
                 : ""
           }
           ${
-            normalizeString(socials.website)
-              ? `<a class="shared-feed-chip" href="${escapeHtml(socials.website)}" target="_blank" rel="noopener noreferrer">Website</a>`
-              : ""
-          }
-          ${
             officialId
               ? `<button class="shared-feed-chip" data-action="navigate" data-route="${escapeHtml(buildOfficialReportCardRoute(officialId, { returnTo: getCurrentPathWithQuery() }))}">Official Report Card</button>`
               : ""
@@ -76548,21 +77157,7 @@ function renderCandidateDetailPage() {
       <div class="shared-page__split">
         <div>
           <h2>Posts</h2>
-          ${renderMediaThumbnailGrid(detail.posts, {
-            emptyMessage: "No posts yet.",
-            getRoute: (item) =>
-              item.postId ? `/posts/${encodeURIComponent(item.postId)}` : "",
-            getMediaUrl: (item) => item.posterUrl || item.imageUrl,
-            getAltText: (item) =>
-              item.previewTitle ||
-              item.caption ||
-              item.authorDisplayName ||
-              "Post",
-            getOverlayText: (item) =>
-              `${formatCount(item.likesCount)} like${Number(item.likesCount) === 1 ? "" : "s"}`,
-            getPlaceholderLabel: () => "P",
-            overlayBare: true,
-          })}
+          ${renderPublicProfilePosts(detail.posts)}
         </div>
         <div>
           <h2>Upcoming events</h2>
@@ -76579,6 +77174,59 @@ function renderCandidateDetailPage() {
         </div>
       </div>
     </div>
+  </section>`;
+}
+
+function renderPublicCoalitionProfile() {
+  const profile = publicCoalitionProfile.getCurrent();
+  const coalition = profile?.coalition;
+  let content;
+  if (!coalition) {
+    content = profile?.error
+      ? `<div class="shared-page__error" role="alert">${escapeHtml(profile.error)}</div>`
+      : '<div class="shared-page__loading" role="status">Loading coalition…</div>';
+  } else {
+    const pending = publicCoalitionProfile.isFollowPending(profile.coalitionId);
+    content = `<div class="shared-page__header shared-page__header--hero">
+        ${renderPublicProfileIdentity({
+          avatarUrl: coalition.avatarUrl,
+          displayName: coalition.name,
+          eyebrow: "Coalition",
+          description: coalition.description,
+          links: coalition.links,
+        })}
+        <div class="shared-card__actions">
+          ${
+            profile.isFollowing === null
+              ? '<button class="shared-feed-chip" type="button" data-action="public-coalition-reload">Retry follow status</button>'
+              : `<button class="shared-feed-chip shared-feed-chip--primary" type="button" data-action="public-coalition-follow" aria-pressed="${profile.isFollowing}"${disabledAttr(pending)}>${profile.isFollowing ? "Following" : "Follow"}</button>`
+          }
+        </div>
+      </div>
+      <section aria-labelledby="public-coalition-posts">
+        <h2 id="public-coalition-posts">Posts</h2>
+        ${
+          profile.error
+            ? `<p class="shared-page__error" role="alert">${escapeHtml(profile.error)}</p>`
+            : ""
+        }
+        ${
+          profile.posts.length || !profile.error
+            ? renderPublicProfilePosts(profile.posts, "No public posts yet.")
+            : ""
+        }
+        ${
+          profile.nextCursor
+            ? `<button class="shared-feed-chip" type="button" data-action="public-coalition-more"${disabledAttr(profile.loading)}>${profile.loading ? "Loading…" : "Load more posts"}</button>`
+            : profile.error
+              ? '<button class="shared-feed-chip" type="button" data-action="public-coalition-reload">Retry posts</button>'
+              : ""
+        }
+      </section>`;
+  }
+  return `<section class="shared-page shared-candidate-page">
+    ${renderTopChrome()}
+    <div class="shared-page__content">${content}</div>
   </section>`;
 }
 
@@ -88702,6 +89350,9 @@ function renderCoalitionListCard(item) {
   const membership = item.membership;
   const canOpen = !membership.isPending && membership.isActive;
   const entryPath = coalitionEntryPath(coalition, membership);
+  const profilePath = escapeHtml(
+    publicCoalitionProfilePath(coalition.coalitionId),
+  );
   const highlights = coalitionFeatureHighlights(coalition, membership, 3);
   const status = membership.isPending
     ? "Pending"
@@ -88709,14 +89360,14 @@ function renderCoalitionListCard(item) {
       ? "Active"
       : humanizeLabel(membership.status);
   return `<article class="shared-coalition-card">
-    ${renderCoalitionAvatar(coalition)}
+    <a href="${profilePath}" data-action="navigate" data-route="${profilePath}" aria-label="View ${escapeHtml(coalition.name)}">${renderCoalitionAvatar(coalition)}</a>
     <div class="shared-coalition-card__body">
       <div class="shared-card__meta">
         <span>${escapeHtml(status)}</span>
         <span>${escapeHtml(membership.roleLabel)}</span>
         <span>${escapeHtml(humanizeLabel(coalition.coalitionType))}</span>
       </div>
-      <h3>${escapeHtml(coalition.name)}</h3>
+      <h3><a href="${profilePath}" data-action="navigate" data-route="${profilePath}">${escapeHtml(coalition.name)}</a></h3>
       <p>${escapeHtml(coalition.description || "Coalition workspace")}</p>
       ${
         highlights.visible.length
@@ -118012,7 +118663,7 @@ function profileLinkRows(profile = {}) {
   return rows;
 }
 
-function renderProfileLinkChips(profile = {}) {
+function renderProfileLinkChips(profile = {}, { showIcons = false } = {}) {
   const links = (Array.isArray(profile.links) ? profile.links : [])
     .map(normalizeProfileLinkEntry)
     .filter((link) => link.url);
@@ -118024,8 +118675,13 @@ function renderProfileLinkChips(profile = {}) {
       .map((link) => {
         const href = profileLinkHref(link);
         const label = profileLinkLabel(link.type, link.label);
+        const icon = showIcons
+          ? ["phone", "email"].includes(link.type)
+            ? renderIcon(link.type === "email" ? "mail" : "phone")
+            : publicProfileLinkIcon(link.type)
+          : "";
         return href
-          ? `<a class="shared-profile-link-chip" href="${escapeHtml(href)}" target="_blank" rel="noreferrer">${escapeHtml(label)}</a>`
+          ? `<a class="shared-profile-link-chip" href="${escapeHtml(href)}" target="_blank" rel="noreferrer">${icon}${escapeHtml(label)}</a>`
           : `<span class="shared-profile-link-chip">${escapeHtml(label)}</span>`;
       })
       .join("")}
@@ -119340,6 +119996,8 @@ function renderSettingsProviderAvatar(provider, connection) {
 
 function renderSettingsTargets(connection) {
   const targets = connection?.targets || [];
+  const scope = currentOrganizationWorkspaceContext();
+  const social = activeSocialResource();
   if (!targets.length) {
     return `<div class="shared-settings-empty">No targets discovered yet. Refresh after connecting to sync available pages, channels, and profiles.</div>`;
   }
@@ -119363,6 +120021,7 @@ function renderSettingsTargets(connection) {
             )}</small>
           </span>
           <em title="${escapeHtml(key)}">${escapeHtml(key || target.targetId || "target")}</em>
+          ${scope?.scopeType === "coalition" && target.canShowOnPublicProfile ? `<div class="shared-settings-target__public"><button class="shared-feed-chip" type="button" data-action="settings-social-public-target" data-connection-id="${escapeHtml(connection.connectionId)}" data-target-id="${escapeHtml(target.targetId)}" data-visible="${!target.publicProfileVisible}" aria-pressed="${target.publicProfileVisible}"${disabledAttr(!social.canManage || Boolean(social.actionPendingKey))}>${target.publicProfileVisible ? "Shown on public profile" : "Show on public profile"}</button></div>` : ""}
         </div>`;
       })
       .join("")}
@@ -119488,6 +120147,7 @@ function renderSettingsConnectedAccounts() {
         <div>
           <h2>${escapeHtml(scope ? `${social.organizationName || "Organization"} accounts` : "Social connections")}</h2>
           <p>Connect the accounts Polis can publish to, then refresh targets to sync pages, channels, and profiles.</p>
+          ${scope?.scopeType === "coalition" ? "<p>Choose whether each eligible account also appears as a link on your organization’s public profile.</p>" : ""}
         </div>
         <button class="shared-feed-chip" type="button" data-action="settings-refresh">Refresh</button>
       </div>
@@ -128820,6 +129480,9 @@ function renderRouteStage() {
   if (routeKey === ROUTE_KEY_COALITION_JOIN) {
     return renderCoalitionJoinPage();
   }
+  if (routeKey === ROUTE_KEY_PUBLIC_COALITION_PROFILE) {
+    return renderPublicCoalitionProfile();
+  }
   if (
     routeKey === ROUTE_KEY_COALITION_DETAIL ||
     routeKey === ROUTE_KEY_COALITION_SECTION
@@ -131006,6 +131669,16 @@ async function handleRootClick(event) {
     setPostComposerFile(null).catch(() => {});
     return;
   }
+  if (action === "post-composer-saved-media-open") {
+    openPostComposerSavedMedia(
+      Number(target.getAttribute("data-media-order")),
+    ).catch(() => {});
+    return;
+  }
+  if (action === "post-composer-saved-media-close") {
+    closePostComposerSavedMedia();
+    return;
+  }
   if (action === "post-composer-clear-unavailable-crossposts") {
     const composer = state.pages.create;
     if (composer.pending || composer.organization?.readOnly) return;
@@ -133186,6 +133859,15 @@ async function handleRootClick(event) {
     return;
   }
 
+  if (action === "settings-social-public-target") {
+    updateSettingsSocialPublicTarget(
+      target.getAttribute("data-connection-id"),
+      target.getAttribute("data-target-id"),
+      parseBoolean(target.getAttribute("data-visible"), false),
+    ).catch(() => {});
+    return;
+  }
+
   if (action === "settings-social-disconnect") {
     const connectionId = normalizeString(
       target.getAttribute("data-connection-id"),
@@ -134327,7 +135009,47 @@ async function handleRootClick(event) {
     showToast("Signed out.");
     if (isProtectedRoute()) {
       window.location.assign("/");
+    } else if (
+      getCurrentRoute().routeKey === ROUTE_KEY_PUBLIC_COALITION_PROFILE
+    ) {
+      publicCoalitionProfile.load().catch(() => {});
     }
+    return;
+  }
+
+  if (
+    action === "public-coalition-reload" ||
+    action === "public-coalition-more"
+  ) {
+    publicCoalitionProfile.load({ more: action === "public-coalition-more" });
+    return;
+  }
+
+  if (action === "post-author-coalition") {
+    const postId = normalizeString(target.getAttribute("data-post-id"));
+    const item = getCurrentItems().find((post) => post.postId === postId);
+    if (item?.authorCoalitionId) {
+      navigateTo(publicCoalitionProfilePath(item.authorCoalitionId), {
+        exitWorkspace: true,
+      });
+    }
+    return;
+  }
+
+  if (action === "public-coalition-follow") {
+    const profile = publicCoalitionProfile.getCurrent();
+    if (!profile?.coalition || profile.isFollowing === null) return;
+    if (!state.auth.session) {
+      openAuthModal("follow_author", {
+        targetPath: getCurrentPathWithQuery(),
+        title: "Log in to follow this coalition",
+        message: "Sign in to see its posts in your Following feed.",
+      });
+      return;
+    }
+    publicCoalitionProfile
+      .setFollowing(profile.coalitionId, !profile.isFollowing)
+      .catch(() => showToast("Could not update follow status. Try again."));
     return;
   }
 
@@ -136603,6 +137325,7 @@ function handleRootInput(event) {
       return;
     }
     updatePostComposerField(fieldName, createField.value);
+    if (syncPostComposerInlineTextDom(fieldName)) return;
     if (fieldName.startsWith("cover.") || fieldName.startsWith("edit.")) {
       scheduleRender();
     }
@@ -137534,6 +138257,7 @@ function handleRootChange(event) {
       type === "checkbox" ? createField.checked : createField.value,
       "change",
     );
+    if (syncPostComposerInlineTextDom(fieldName)) return;
     if (
       fieldName.startsWith("teleprompter.") ||
       fieldName.startsWith("cover.") ||

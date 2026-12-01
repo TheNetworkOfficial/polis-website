@@ -268,23 +268,18 @@ test("canonical HLS and MP4 slides never inherit the first slide playback source
   await expect(legacyVideo).toHaveAttribute("poster", "/test-media/legacy.png");
 });
 
-test("media provenance is visible and linked only with explicit server authority", async ({
+test("consumer post media omits source labels and links from older payloads", async ({
   page,
 }) => {
   await mockSharedFeed(page);
   await page.goto("/posts/carousel-post");
 
   const post = page.locator('article[data-post-id="carousel-post"]');
-  await expect(post.getByText("Florida State Party")).toBeVisible();
-  await expect(
-    post.getByRole("link", {
-      name: "View published post by Florida State Party",
-    }),
-  ).toHaveAttribute("href", "/posts/used-post");
-  await expect(post.getByText("View-only Team")).toBeVisible();
-  await expect(post.locator('a:has-text("View-only Team")')).toHaveCount(0);
-  await expect(post.getByText("External Link Team")).toBeVisible();
-  await expect(post.locator('a:has-text("External Link Team")')).toHaveCount(0);
+  await expect(post.locator(".shared-feed-post__provenance")).toHaveCount(0);
+  await expect(post.getByText("Florida State Party")).toHaveCount(0);
+  await expect(post.locator('a[href="/posts/used-post"]')).toHaveCount(0);
+  await expect(post.getByText("View-only Team")).toHaveCount(0);
+  await expect(post.getByText("External Link Team")).toHaveCount(0);
   await expect(post.getByText("Draft Team")).toHaveCount(0);
   await expect(post.getByText("Hidden Team")).toHaveCount(0);
   const nextTarget = await post
@@ -302,4 +297,284 @@ test("media provenance is visible and linked only with explicit server authority
       ),
     });
   }
+});
+
+test("a coalition author name and avatar open its candidate-style public profile", async ({
+  page,
+}) => {
+  const items = feedItems();
+  Object.assign(items[0], {
+    authorType: "coalition",
+    authorScopeType: "coalition",
+    authorScopeId: "river",
+    userId: "coalition:river",
+    displayName: "River County Coalition",
+  });
+  await mockSharedFeed(page, items);
+  await page.route("**/api/public/coalitions/river**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify(
+        path.endsWith("/posts")
+          ? { items: [items[0]] }
+          : {
+              coalition: {
+                name: "River County Coalition",
+                links: [
+                  {
+                    type: "website",
+                    label: "Website",
+                    url: "https://river.example/",
+                  },
+                  ...[
+                    "facebook",
+                    "threads",
+                    "bluesky",
+                    "instagram",
+                    "tiktok",
+                    "x",
+                    "youtube",
+                  ].map((type) => ({
+                    type,
+                    label: {
+                      facebook: "Facebook",
+                      threads: "Threads",
+                      bluesky: "Bluesky",
+                      instagram: "Instagram",
+                      tiktok: "TikTok",
+                      x: "X",
+                      youtube: "YouTube",
+                    }[type],
+                    url: `https://${type}.example/river`,
+                  })),
+                ],
+              },
+            },
+      ),
+    });
+  });
+  await page.goto("/posts/carousel-post");
+  const post = page.locator('article[data-post-id="carousel-post"]');
+  await expect(post.getByText("View coalition", { exact: true })).toHaveCount(
+    0,
+  );
+  await post
+    .getByRole("button", { name: "River County Coalition", exact: true })
+    .click();
+  await expect(page).toHaveURL(/\/coalitions\/river\/profile$/);
+  await expect(
+    page.locator(".shared-candidate-page .shared-page__hero h1"),
+  ).toHaveText("River County Coalition");
+  await expect(
+    page.locator(".shared-candidate-page .shared-media-grid"),
+  ).toBeVisible();
+  const connect = page.locator(".shared-page__hero .shared-profile-links");
+  await expect(connect).toHaveAttribute("aria-label", "Profile links");
+  await expect(connect.locator("a svg")).toHaveCount(8);
+  for (const [label, url] of [
+    ["Website", "https://river.example/"],
+    ...Object.entries({
+      facebook: "Facebook",
+      threads: "Threads",
+      bluesky: "Bluesky",
+      instagram: "Instagram",
+      tiktok: "TikTok",
+      x: "X",
+      youtube: "YouTube",
+    }).map(([type, label]) => [label, `https://${type}.example/river`]),
+  ]) {
+    await expect(
+      connect.getByRole("link", { name: label, exact: true }),
+    ).toHaveAttribute("href", url);
+    await expect(
+      connect.getByRole("link", { name: label, exact: true }),
+    ).toHaveAttribute("target", "_blank");
+  }
+  await page.goto("/posts/carousel-post");
+  await page
+    .getByRole("button", { name: "View River County Coalition", exact: true })
+    .click();
+  await expect(page).toHaveURL(/\/coalitions\/river\/profile$/);
+});
+
+test("the main feed opens a coalition profile from the author name", async ({
+  page,
+}) => {
+  const items = feedItems();
+  Object.assign(items[0], {
+    authorType: "coalition",
+    authorScopeType: "coalition",
+    authorScopeId: "river",
+    userId: "coalition:river",
+    displayName: "River County Coalition",
+  });
+  await mockSharedFeed(page, items);
+  await page.addInitScript(() => {
+    const token = `e30.${btoa(JSON.stringify({ sub: "fixture-viewer" }))}.test`;
+    sessionStorage.setItem(
+      "sharedFeedSession.v1",
+      JSON.stringify({
+        idToken: token,
+        accessToken: token,
+        expiresAt: Date.now() + 3600000,
+      }),
+    );
+  });
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const response =
+      path === "/api/feed/for-you"
+        ? { items }
+        : path === "/api/me/policy-acceptance"
+          ? { ok: true, accepted: true }
+          : path === "/api/public/coalitions/river"
+            ? { coalition: { name: "River County Coalition" } }
+            : {};
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify(response),
+    });
+  });
+  await page.goto("/feed");
+  await expect(page.getByText("View coalition", { exact: true })).toHaveCount(
+    0,
+  );
+  const author = page.getByRole("link", {
+    name: "River County Coalition",
+    exact: true,
+  });
+  await expect(author).toHaveAttribute("href", "/coalitions/river/profile");
+  await author.click();
+  await expect(page).toHaveURL(/\/coalitions\/river\/profile$/);
+  await expect(page.locator(".shared-profile-links")).toHaveCount(0);
+});
+
+test("candidate and personal pages share the link strip while retaining contact and custom-link behavior", async ({
+  page,
+}) => {
+  await mockSharedFeed(page);
+  await page.addInitScript(() => {
+    const token = `e30.${btoa(JSON.stringify({ sub: "fixture-viewer" }))}.test`;
+    sessionStorage.setItem(
+      "sharedFeedSession.v1",
+      JSON.stringify({
+        idToken: token,
+        accessToken: token,
+        expiresAt: Date.now() + 3600000,
+      }),
+    );
+  });
+  const socials = {
+    phone: "+1 (406) 555-0100",
+    email: "hello@candidate.example",
+    website: "https://candidate.example/",
+    facebook: "https://facebook.com/fixture",
+    threads: "https://threads.net/@fixture",
+    bluesky: "https://bsky.app/profile/fixture.test",
+    instagram: "@fixture",
+    tiktok: "https://tiktok.com/@fixture",
+    twitter: "https://x.com/fixture",
+    youtube: "https://youtube.com/@fixture",
+  };
+  let empty = false;
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const response =
+      path === "/api/candidates/linked-candidate"
+        ? {
+            candidate: {
+              candidateId: "linked-candidate",
+              displayName: "Morgan Candidate",
+              socials: empty ? { website: " " } : socials,
+            },
+          }
+        : path === "/api/profile/me"
+          ? {
+              profile: {
+                userId: "fixture-viewer",
+                displayName: "Personal Profile",
+                links: [
+                  { type: "website", url: "https://personal.example/" },
+                  { type: "phone", url: "+1 (406) 555-0100" },
+                  { type: "email", url: "hello@personal.example" },
+                  {
+                    type: "custom",
+                    label: "Volunteer",
+                    url: "https://volunteer.example/",
+                  },
+                ],
+              },
+            }
+          : path === "/api/me/policy-acceptance"
+            ? { ok: true, accepted: true }
+            : { items: [] };
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify(response),
+    });
+  });
+  await page.goto("/profile");
+  const strip = page.locator(".shared-page__hero .shared-profile-links");
+  await expect(strip).toHaveAttribute("aria-label", "Profile links");
+  await expect(strip.locator("a.shared-profile-link-chip")).toHaveCount(4);
+  await expect(strip.locator("svg")).toHaveCount(0);
+  await expect(
+    strip.getByRole("link", { name: "Volunteer", exact: true }),
+  ).toHaveAttribute("href", "https://volunteer.example/");
+  await expect(
+    strip.getByRole("link", { name: "Phone", exact: true }),
+  ).toHaveAttribute("href", "tel:+14065550100");
+  await expect(
+    strip.getByRole("link", { name: "Email", exact: true }),
+  ).toHaveAttribute("href", "mailto:hello@personal.example");
+  await page.goto("/candidates/linked-candidate");
+  await expect(page.locator(".shared-page__hero h1")).toHaveText(
+    "Morgan Candidate",
+  );
+  await expect(strip.locator("a.shared-profile-link-chip")).toHaveCount(10);
+  await expect(strip.locator("svg")).toHaveCount(10);
+  await expect(
+    strip.getByRole("link", { name: "Phone", exact: true }),
+  ).toHaveAttribute("href", "tel:+14065550100");
+  await expect(
+    strip.getByRole("link", { name: "Email", exact: true }),
+  ).toHaveAttribute("href", "mailto:hello@candidate.example");
+  for (const [type, label] of Object.entries({
+    website: "Website",
+    facebook: "Facebook",
+    threads: "Threads",
+    bluesky: "Bluesky",
+    instagram: "Instagram",
+    tiktok: "TikTok",
+    twitter: "X",
+    youtube: "YouTube",
+  })) {
+    await expect(
+      strip.getByRole("link", { name: label, exact: true }),
+    ).toHaveAttribute(
+      "href",
+      type === "instagram" ? "https://instagram.com/fixture" : socials[type],
+    );
+    await expect(
+      strip.getByRole("link", { name: label, exact: true }),
+    ).toHaveAttribute("target", "_blank");
+  }
+  await expect(
+    page
+      .locator(".shared-card__actions")
+      .getByRole("link", { name: "Website", exact: true }),
+  ).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  empty = true;
+  await page.reload();
+  await expect(page.locator(".shared-page__hero h1")).toHaveText(
+    "Morgan Candidate",
+  );
+  await expect(page.locator(".shared-profile-links")).toHaveCount(0);
 });

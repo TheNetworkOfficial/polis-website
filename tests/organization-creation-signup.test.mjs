@@ -175,6 +175,18 @@ test("malformed legal and political registration details never submit", () => {
     );
 });
 
+test("organization signup keeps X and YouTube default public links", () => {
+  const body = organizationSignupPayload(
+    fields({
+      "social:x": "https://x.com/community",
+      "social:youtube": "https://youtube.com/@community",
+    }),
+  );
+  assert.equal(body.socials.x, "https://x.com/community");
+  assert.equal(body.socials.youtube, "https://youtube.com/@community");
+  assert.equal(validateOrganizationSignup(body), "");
+});
+
 test("missing token and unvalidated direct submissions issue no API calls", async () => {
   const h = fixture();
   await h.page.load();

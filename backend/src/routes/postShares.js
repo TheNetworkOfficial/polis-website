@@ -192,6 +192,12 @@ const APP_SHELL_ROUTE_DEFINITIONS = [
     params: [],
   },
   {
+    routeKey: "public-coalition-profile",
+    pattern: /^\/coalitions\/([^/]+)\/profile$/u,
+    params: ["coalitionId"],
+    requiresAuth: false,
+  },
+  {
     routeKey: "coalition-section",
     pattern: /^\/coalitions\/([^/]+)\/(.+)$/u,
     params: ["coalitionId", "section"],
@@ -1505,6 +1511,14 @@ function getAppShellPageMeta(routeMatch) {
         headline: "Candidate voter map",
         supportingCopy:
           "Sign in to review voter-map access, territories, connected voters, add-voter tools, and field operation readiness.",
+      };
+    case "public-coalition-profile":
+      return {
+        title: "Coalition profile | Polis",
+        description: "Browse a coalition’s public posts on Polis.",
+        eyebrow: "Coalition",
+        headline: "Opening coalition profile",
+        supportingCopy: "View the coalition’s public posts and links.",
       };
     case "coalitions":
     case "coalition-detail":

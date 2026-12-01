@@ -31,6 +31,170 @@ const deferred = () => {
   return { promise, resolve };
 };
 
+test("public profile fields inherit live defaults, save custom identity and hidden links, and reset", async ({
+  page,
+}) => {
+  const fixture = await enter(page);
+  const inherit = (key) =>
+    app(page).locator(`[data-public-profile-inherit="${key}"]`);
+  await expect(field(page, "publicProfile.displayName")).toBeDisabled();
+  await field(page, "name").fill("Updated organization");
+  await expect(field(page, "publicProfile.displayName")).toHaveValue(
+    "Updated organization",
+  );
+  await inherit("displayName").uncheck();
+  await field(page, "publicProfile.displayName").fill("Public community team");
+  await inherit("website").uncheck();
+  await field(page, "publicProfile.website").fill("");
+  await app(page).locator(".social-details summary").last().click();
+  await inherit("socials.x").uncheck();
+  await field(page, "publicProfile.socials.x").fill("https://x.com/community");
+  await inherit("socials.facebook").uncheck();
+  await field(page, "publicProfile.socials.facebook").fill("");
+  await save(page);
+  await saved(page);
+  expect(profileWrites(fixture)[0].body.publicProfile).toMatchObject({
+    displayName: "Public community team",
+    website: "",
+    imageUrl: null,
+    socials: { facebook: "", x: "https://x.com/community", youtube: null },
+  });
+  await action(page, "preview-profile").click();
+  await expect(dialog(page)).toContainText("Public community team");
+  await expect(
+    dialog(page).getByRole("link", { name: "Website", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    dialog(page).getByRole("link", { name: "X", exact: true }),
+  ).toHaveAttribute("href", "https://x.com/community");
+  await expect(dialog(page)).not.toContainText("Jordan Lee");
+  await action(page, "close-dialog").first().click();
+  await action(page, "public-profile-reset").click();
+  await expect(field(page, "publicProfile.displayName")).toHaveValue(
+    "Updated organization",
+  );
+  await expect(field(page, "publicProfile.displayName")).toBeDisabled();
+  await save(page);
+  expect(profileWrites(fixture)[1].body.publicProfile.displayName).toBeNull();
+  expect(profileWrites(fixture)[1].body.publicProfile.socials.x).toBeNull();
+});
+
+test("a separate public image upload preserves the organization image", async ({
+  page,
+}) => {
+  const fixture = await enter(page);
+  const chooser = page.waitForEvent("filechooser");
+  await action(page, "choose-public-image").click();
+  await (await chooser).setFiles(file);
+  await expect.poll(() => fixture.uploadBytes.length).toBe(1);
+  await expect(app(page)).toHaveAttribute("data-admin-operation", "");
+  await expect(field(page, "publicProfile.imageUrl")).toHaveValue(
+    /fixture-image-1/,
+  );
+  await expect(app(page).locator(".logo-preview img")).toHaveAttribute(
+    "src",
+    IMAGE_URL,
+  );
+  await save(page);
+  expect(profileWrites(fixture)[0].body.imageUrl).toBe(IMAGE_URL);
+  expect(profileWrites(fixture)[0].body.publicProfile.imageUrl).toContain(
+    "fixture-image-1",
+  );
+});
+
+test("organization publishing accounts expose only explicitly selected eligible public links", async ({
+  page,
+}) => {
+  await enter(page);
+  const writes = [];
+  const connection = {
+    connectionId: "meta-connected",
+    provider: "meta",
+    accountLabel: "Organization publishing",
+    allowCrosspostMentions: true,
+    targets: [
+      {
+        targetId: "page-one",
+        provider: "meta",
+        label: "Community page",
+        kind: "facebook_page",
+        canShowOnPublicProfile: true,
+        publicProfileVisible: false,
+        publicProfileUrl: "https://facebook.com/community",
+      },
+      {
+        targetId: "page-two",
+        provider: "meta",
+        label: "Second page",
+        kind: "facebook_page",
+        canShowOnPublicProfile: true,
+        publicProfileVisible: true,
+        publicProfileUrl: "https://facebook.com/second",
+      },
+      {
+        targetId: "private-account",
+        provider: "meta",
+        label: "Private publishing account",
+        canShowOnPublicProfile: false,
+      },
+    ],
+  };
+  await page.route(
+    "**/api/organizations/coalition/cedar-valley/social/connections**",
+    async (route) => {
+      if (route.request().method() === "PATCH") {
+        const body = route.request().postDataJSON();
+        writes.push({ path: new URL(route.request().url()).pathname, body });
+        connection.targets.forEach((target) => {
+          target.publicProfileVisible = body.publicProfileTargetIds.includes(
+            target.targetId,
+          );
+        });
+      }
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ connections: [connection] }),
+      });
+    },
+  );
+  await page.goto(
+    `${BASE_URL}/workspace/coalition/${COALITION_ID}/more/social-connections`,
+  );
+  const target = page
+    .locator(".shared-settings-target")
+    .filter({ hasText: "Community page" });
+  await expect(
+    target.getByRole("button", { name: "Show on public profile", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page
+      .locator(".shared-settings-target")
+      .filter({ hasText: "Private publishing account" })
+      .locator('[data-action="settings-social-public-target"]'),
+  ).toHaveCount(0);
+  await target
+    .getByRole("button", { name: "Show on public profile", exact: true })
+    .click();
+  await expect(
+    target.getByRole("button", {
+      name: "Shown on public profile",
+      exact: true,
+    }),
+  ).toHaveAttribute("aria-pressed", "true");
+  expect(writes[0]).toEqual({
+    path: "/api/organizations/coalition/cedar-valley/social/connections/meta-connected",
+    body: { publicProfileTargetIds: ["page-one", "page-two"] },
+  });
+  expect(connection.allowCrosspostMentions).toBe(true);
+  await target
+    .getByRole("button", { name: "Shown on public profile", exact: true })
+    .click();
+  await expect(
+    target.getByRole("button", { name: "Show on public profile", exact: true }),
+  ).toHaveAttribute("aria-pressed", "false");
+  expect(writes[1].body).toEqual({ publicProfileTargetIds: ["page-two"] });
+});
+
 async function enter(page, options = {}) {
   const fixture = await mockAdministrationWorkspace(page, options);
   fixtures.set(page, fixture);
@@ -86,11 +250,13 @@ async function imageUrl(page, value) {
 }
 
 async function allSocials(page) {
-  await app(page).locator(".social-details summary").click();
+  await app(page).locator(".social-details summary").first().click();
 }
 
 async function upload(page, value = file) {
-  await app(page).locator("#organization-image").setInputFiles(value);
+  const chooser = page.waitForEvent("filechooser");
+  await action(page, "choose-image").click();
+  await (await chooser).setFiles(value);
   await expect(app(page)).toHaveAttribute("data-admin-operation", "");
 }
 
@@ -165,7 +331,7 @@ for (const viewport of [
         app(page).locator(
           "#profile-form input, #profile-form textarea, #profile-form select",
         ),
-      ).toHaveCount(15);
+      ).toHaveCount(40);
       await expect(
         app(page).getByText(
           /Invite people|Pending requests|Total members|Create room/u,
@@ -291,7 +457,15 @@ test("complete profile writes all identity, contact, PAC, social fields and visi
   await field(page, "pacAssociated").check();
   await field(page, "fecNumber").fill("C00999999");
   await allSocials(page);
-  for (const key of ["facebook", "threads", "bluesky", "instagram", "tiktok"])
+  for (const key of [
+    "facebook",
+    "threads",
+    "bluesky",
+    "instagram",
+    "tiktok",
+    "x",
+    "youtube",
+  ])
     await field(page, key).fill(`https://${key}.example/cedar`);
   await save(page);
   await saved(page);
@@ -317,13 +491,15 @@ test("complete profile writes all identity, contact, PAC, social fields and visi
     "bluesky",
     "instagram",
     "tiktok",
+    "x",
+    "youtube",
   ]);
   await expect(page.locator(".coalition-ui-sidebar")).toContainText(
     "Cedar Valley United",
   );
   await action(page, "preview-profile").click();
   await expect(dialog(page)).toContainText("Cedar Valley United");
-  await expect(dialog(page)).toContainText("Casey Hill");
+  await expect(dialog(page)).not.toContainText("Casey Hill");
   await expect(dialog(page)).not.toContainText(/verified/iu);
 });
 
@@ -925,7 +1101,9 @@ test("actor change during image creation prevents provider-byte dispatch", async
   const fixture = await enter(page);
   const gate = deferred();
   fixture.uploadCreateGate = gate.promise;
-  await app(page).locator("#organization-image").setInputFiles(file);
+  const chooser = page.waitForEvent("filechooser");
+  await action(page, "choose-image").click();
+  await (await chooser).setFiles(file);
   await expect
     .poll(
       () =>

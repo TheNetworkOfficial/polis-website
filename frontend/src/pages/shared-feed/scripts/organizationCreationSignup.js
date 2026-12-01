@@ -140,7 +140,7 @@ export function organizationSignupPayload(form) {
         : {},
     legalEntityProfile,
     socials: Object.fromEntries(
-      ["facebook", "threads", "bluesky", "instagram", "tiktok"]
+      ["facebook", "threads", "bluesky", "instagram", "tiktok", "x", "youtube"]
         .map((key) => [key, get(`social:${key}`)])
         .filter(([, value]) => value),
     ),
@@ -774,7 +774,21 @@ export function renderOrganizationSignup(
         : ""
     }
     ${registration === "not_applicable" ? field("notApplicableReason", "Why registration does not apply", { extra: 'minlength="10"' }) : field("authorityName", "Registration authority") + field("registrationId", "Registration number") + field("filingUrl", "Official filing link", { type: "url" })}
-    <details class="is-full"><summary>Social links (optional)</summary>${["facebook", "threads", "bluesky", "instagram", "tiktok"].map((name) => field(`social:${name}`, name[0].toUpperCase() + name.slice(1), { required: false, type: "url" })).join("")}</details>
+    <details class="is-full"><summary>Social links (optional)</summary>${Object.entries(
+      {
+        facebook: "Facebook",
+        threads: "Threads",
+        bluesky: "Bluesky",
+        instagram: "Instagram",
+        tiktok: "TikTok",
+        x: "X",
+        youtube: "YouTube",
+      },
+    )
+      .map(([name, label]) =>
+        field(`social:${name}`, label, { required: false, type: "url" }),
+      )
+      .join("")}</details>
     <div class="shared-card__actions is-full"><button class="shared-feed-chip shared-feed-chip--primary" type="submit">${view.phase === "creating" ? "Creating…" : "Create organization"}</button></div>
   </fieldset></form>`
   );
