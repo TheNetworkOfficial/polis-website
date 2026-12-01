@@ -311,5 +311,6 @@ function mountFrontendRoutes(app) {
   }
 
   const PORT = process.env.PORT || 3000;
-  app.listen(PORT, () => console.log(`Server listening on port ${PORT}`));
+  const listener = process.env.POLIS_LISTEN_HOST ? { port: Number(PORT), host: process.env.POLIS_LISTEN_HOST } : PORT;
+  app.listen(listener, () => console.log(`Server listening on port ${PORT}`));
 })();
