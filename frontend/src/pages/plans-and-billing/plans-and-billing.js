@@ -1,4 +1,4 @@
-/* global __POLIS_CIVIC_API_BASE_URL__, __POLIS_COMMERCE_REVIEW__, __COGNITO_REGION__, __COGNITO_APP_CLIENT_ID__, __COGNITO_DOMAIN__, __COGNITO_REDIRECT_URI__, __COGNITO_SCOPES__, __TICKET_APP_URL_SCHEME__ */
+/* global __POLIS_CIVIC_API_BASE_URL__, __POLIS_COMMERCE_REVIEW__, __POLIS_RETAIL_DIGITAL_WEB__, __POLIS_RETAIL_DIGITAL_API_BASE_URL__, __COGNITO_REGION__, __COGNITO_APP_CLIENT_ID__, __COGNITO_DOMAIN__, __COGNITO_REDIRECT_URI__, __COGNITO_SCOPES__, __TICKET_APP_URL_SCHEME__ */
 import "../../css/polis-design-system.css";
 import "./css/plans-and-billing.css";
 import {
@@ -10,6 +10,7 @@ import {
   setSharedFeedPostAuthPath,
   startHostedSignIn,
 } from "../shared-feed/scripts/sharedFeedAuth.js";
+import { billingChannel, acceptsPublishableKey } from "./scripts/billingChannel.mjs";
 import { formatBoostCreditQuote } from "./scripts/boostCreditQuote.mjs";
 
 const elements = Object.fromEntries(
@@ -80,23 +81,10 @@ function applyTheme() {
 theme.addEventListener("change", applyTheme);
 applyTheme();
 
-function reviewOrigin(value) {
-  try {
-    const url = new URL(value);
-    const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-    return (
-      !url.username &&
-      !url.password &&
-      !url.hash &&
-      !url.search &&
-      ((local && ["https:", "http:"].includes(url.protocol)) ||
-        (url.protocol === "https:" && url.hostname.endsWith(".test")))
-    );
-  } catch {
-    return false;
-  }
-}
-const apiBase = __POLIS_CIVIC_API_BASE_URL__.replace(/\/$/u, "");
+const apiBase = (__POLIS_RETAIL_DIGITAL_WEB__ ? __POLIS_RETAIL_DIGITAL_API_BASE_URL__ : __POLIS_CIVIC_API_BASE_URL__).replace(/\/$/u, "");
+const channel = billingChannel({
+  apiBase, origin: window.location.origin, review: __POLIS_COMMERCE_REVIEW__, retail: __POLIS_RETAIL_DIGITAL_WEB__,
+});
 const authUser = (session) => getAuthenticatedUser(session)?.userId;
 const currentActor = () => authUser(getStoredSharedFeedSession());
 const money = new Intl.NumberFormat("en-US", {
@@ -131,7 +119,7 @@ async function callApi(path, body) {
   if (!actor || authUser(session) !== actor || currentActor() !== actor) {
     throw new Error("sign_in_required");
   }
-  const response = await fetch(`${apiBase}/api/commerce${path}`, {
+  const response = await fetch(`${apiBase}${channel.prefix}${path}`, {
     method: body === undefined ? "GET" : "POST",
     headers: buildAuthorizedHeaders(session, {
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
@@ -236,7 +224,7 @@ async function openCheckout() {
     ...(campaign ? { dailyConsent: true, paymentUi: "elements" } : {}),
   });
   if (
-    !setup.publishableKey?.startsWith("pk_test_") ||
+    !acceptsPublishableKey(channel, setup.publishableKey) ||
     typeof setup.clientSecret !== "string" ||
     !setup.clientSecret
   ) {
@@ -465,7 +453,7 @@ async function refresh({ reconcile = false } = {}) {
       Number.isSafeInteger(plan.planPriceCents) && plan.planPriceCents > 0;
     const displayPrice = quoteAvailable
       ? plan.planPriceCents
-      : plan.available === false
+      : channel.mode === "review" && plan.available === false
         ? 999
         : null;
     elements.account.textContent = actorName;
@@ -562,9 +550,7 @@ window.addEventListener("storage", () => {
 
 attempt(async () => {
   if (
-    !__POLIS_COMMERCE_REVIEW__ ||
-    !reviewOrigin(apiBase) ||
-    !reviewOrigin(location.origin) ||
+    !channel ||
     (query.has("campaign") && !campaign)
   ) {
     showStatus("Purchases unavailable here.");

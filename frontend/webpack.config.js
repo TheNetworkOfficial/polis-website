@@ -1047,6 +1047,11 @@ const publicPageRouteRewrites = [
 ].map(([from, to]) => ({ from, to }));
 
 const commerceReview = process.env.POLIS_COMMERCE_REVIEW === "true";
+const retailDigital = process.env.POLIS_RETAIL_DIGITAL_WEB === "true";
+const retailApiBase = (process.env.POLIS_RETAIL_DIGITAL_API_BASE_URL || "https://api.polisapp.io/prod").replace(/\/$/u, "");
+if (retailDigital && (commerceReview || retailApiBase !== "https://api.polisapp.io/prod")) {
+  throw new Error("Retail digital billing requires the production API and a dedicated website build");
+}
 const commerceRegion = process.env.COGNITO_REGION || "us-west-2";
 const commerceIdentityOrigin = /^[a-z]{2}(?:-[a-z]+)+-\d$/u.test(commerceRegion)
   ? `https://cognito-idp.${commerceRegion}.amazonaws.com`
@@ -1057,7 +1062,7 @@ try {
 } catch {
   commerceApiOrigin = "";
 }
-const commerceCsp = commerceReview
+const commerceCsp = commerceReview || retailDigital
   ? [
       "default-src 'self'",
       "base-uri 'none'",
@@ -1070,7 +1075,7 @@ const commerceCsp = commerceReview
       "frame-src https://js.stripe.com https://hooks.stripe.com https://checkout.stripe.com",
       [
         "connect-src 'self'",
-        commerceApiOrigin,
+        retailDigital ? new URL(retailApiBase).origin : commerceApiOrigin,
         commerceIdentityOrigin,
         "https://api.stripe.com https://checkout.stripe.com https://m.stripe.com https://m.stripe.network https://r.stripe.com",
       ].filter(Boolean).join(" "),
@@ -1110,6 +1115,8 @@ const deleteAccountDefineEnv = {
   __POLIS_FILES_API_BASE_URL__: JSON.stringify(webAppApiBaseUrl),
   __POLIS_CIVIC_API_BASE_URL__: JSON.stringify(webAppApiBaseUrl),
   __POLIS_COMMERCE_REVIEW__: JSON.stringify(commerceReview),
+  __POLIS_RETAIL_DIGITAL_WEB__: JSON.stringify(retailDigital),
+  __POLIS_RETAIL_DIGITAL_API_BASE_URL__: JSON.stringify(retailApiBase),
   __TICKET_APP_URL_SCHEME__: JSON.stringify(
     process.env.MOBILE_APP_URL_SCHEME ||
       process.env.APP_URL_SCHEME ||
