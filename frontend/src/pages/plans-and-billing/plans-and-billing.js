@@ -32,6 +32,8 @@ const elements = Object.fromEntries(
     "authorization",
     "authorized",
     "consent",
+    "compatibility",
+    "compatible",
     "status",
     "payment",
     "payment-title",
@@ -71,6 +73,7 @@ let checkout;
 let busy = false;
 let stripePromise;
 let primaryAction;
+let requiredBuild = null;
 
 const theme = window.matchMedia("(prefers-color-scheme: light)");
 function applyTheme() {
@@ -168,7 +171,8 @@ function showAction(label, action, { lock = false } = {}) {
 function updateAction() {
   elements.primary.disabled =
     busy ||
-    (campaign && primaryAction === openCheckout && !elements.consent.checked);
+    (campaign && primaryAction === openCheckout && !elements.consent.checked) ||
+    (requiredBuild && primaryAction === openCheckout && !elements.compatible.checked);
 }
 
 function showSignIn(wrongAccount = false) {
@@ -183,6 +187,9 @@ function showSignIn(wrongAccount = false) {
   elements.payment.hidden = true;
   elements.back.setAttribute("aria-label", "Back to Polis");
   elements.authorization.hidden = true;
+  elements.compatibility.hidden = true;
+  elements.compatible.checked = false;
+  requiredBuild = null;
   elements.authorized.hidden = true;
   elements.credits.hidden = true;
   elements.cancel.hidden = true;
@@ -226,9 +233,11 @@ function loadStripe() {
 
 async function openCheckout() {
   if (campaign && !elements.consent.checked) return;
+  if (requiredBuild && !elements.compatible.checked) return;
   const setup = await callApi(`${checkoutPath}/checkout`, {
     requestId: checkoutRequestId(),
     ...(campaign ? { dailyConsent: true, paymentUi: "elements" } : {}),
+    ...(requiredBuild ? { confirmedCompatibleBuild: requiredBuild } : {}),
   });
   if (
     !acceptsPublishableKey(channel, setup.publishableKey) ||
@@ -272,6 +281,7 @@ async function openCheckout() {
   elements.provider.hidden = false;
   elements.title.textContent = "Checkout";
   elements.consent.disabled = true;
+  elements.compatible.disabled = true;
   showStatus("");
   showAction(
     usesPaymentElement ? "Authorize daily charges" : null,
@@ -396,6 +406,10 @@ async function refresh({ reconcile = false } = {}) {
     Boolean(campaign),
   );
   elements.consent.disabled = false;
+  elements.compatible.disabled = false;
+  elements.compatibility.hidden = true;
+  elements.compatible.checked = false;
+  requiredBuild = null;
   elements.authorization.hidden = true;
   elements.authorized.hidden = true;
   elements.credits.hidden = true;
@@ -515,6 +529,10 @@ async function refresh({ reconcile = false } = {}) {
       showAction("Check payment", () => refresh({ reconcile: true }));
     } else {
       elements.title.textContent = "Plans and billing";
+      if (plan.available && quoteAvailable && plan.purchaseBuildRequirement === "1.0.6+2204") {
+        requiredBuild = plan.purchaseBuildRequirement;
+        elements.compatibility.hidden = false;
+      }
       showStatus(
         plan.available && quoteAvailable
           ? "Renews monthly. Cancel anytime."
@@ -574,6 +592,7 @@ async function attempt(action) {
 
 elements.primary.addEventListener("click", () => attempt(primaryAction));
 elements.consent.addEventListener("change", updateAction);
+elements.compatible.addEventListener("change", updateAction);
 function closeCheckout() {
   if (busy) return;
   checkout?.destroy();

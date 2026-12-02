@@ -59,6 +59,17 @@
           </div>
         </section>
         <p id="plan-status" role="status">Loading…</p>
+        <section class="plans__authorization" id="plan-compatibility" aria-label="App version required" hidden>
+          <p class="plans__detail" id="plan-compatibility-description">
+            Scheduling Polis posts and changing branding require Polis 1.0.6 (build 2204) or a compatible later build.
+            Build 2204 is privately distributed for testing. If you haven’t installed a compatible build,
+            wait for the app store update before subscribing.
+          </p>
+          <label class="plans__consent">
+            <input type="checkbox" id="plan-compatible" aria-describedby="plan-compatibility-description" />
+            <span>I already have Polis 1.0.6 (build 2204) or a compatible later build installed.</span>
+          </label>
+        </section>
         <section
           class="plans__success"
           id="plan-authorized"
