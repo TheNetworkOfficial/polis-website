@@ -36,6 +36,7 @@ export function createOrganizationPublishingPage({
   navigate,
   confirm = async () => false,
   onReviewRequired = () => {},
+  composerContent = (composer) => composer.existingContent,
 }) {
   async function request(...args) {
     try {
@@ -285,6 +286,13 @@ export function createOrganizationPublishingPage({
     composer.crosspostSelectionInitialized = true;
     composer.publishingDefaultsApplied = true;
     activeComposer = composer;
+    if (saved?.state === "pending_approval" && permissions.manage) {
+      // Compare against the hydrated form. Older drafts may omit defaults that
+      // the current composer includes even when the reviewer makes no changes.
+      composer.reviewedOrganizationContent = JSON.stringify(
+        composerContent(composer),
+      );
+    }
   }
   async function perform(record) {
     const scope = context();
@@ -308,12 +316,21 @@ export function createOrganizationPublishingPage({
         : { clientRequestId: record.requestId }),
     };
     if (record.draftId) delete body.mediaItems;
-    const saved = (
-      await request(
-        `${base}/post-drafts${record.draftId ? `/${encodeURIComponent(record.draftId)}` : ""}`,
-        { auth: true, method: record.draftId ? "PATCH" : "POST", body },
-      )
-    ).draft;
+    const saved =
+      record.approveSavedVersion &&
+      record.action === "approve" &&
+      record.draftId
+        ? {
+            draftId: record.draftId,
+            version: record.draftVersion,
+            state: "pending_approval",
+          }
+        : (
+            await request(
+              `${base}/post-drafts${record.draftId ? `/${encodeURIComponent(record.draftId)}` : ""}`,
+              { auth: true, method: record.draftId ? "PATCH" : "POST", body },
+            )
+          ).draft;
     if (!sameContext(scope))
       throw new Error("The active account changed. Reopen this operation.");
     const reviewRequired =
@@ -396,6 +413,11 @@ export function createOrganizationPublishingPage({
       throw new Error("Replace the failed media before saving.");
     if (action !== "save" && action !== composerAction(composer))
       throw new Error("This publishing action is unavailable.");
+    const approveSavedVersion =
+      action === "approve" &&
+      author.state === "pending_approval" &&
+      author.draftId &&
+      composer.reviewedOrganizationContent === JSON.stringify(content);
     if (content.crosspostDraft && content.crosspostSelections?.length) {
       content = {
         ...content,
@@ -427,6 +449,7 @@ export function createOrganizationPublishingPage({
       draftVersion: author.draftVersion,
       content,
       action,
+      ...(approveSavedVersion ? { approveSavedVersion: true } : {}),
     };
     // Persist the operation before transmission, including the uploaded media.
     // A reload retries the same operation, never a personal publish.

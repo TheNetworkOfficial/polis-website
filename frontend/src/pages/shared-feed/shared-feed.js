@@ -661,6 +661,7 @@ const organizationPublishingPage = createOrganizationPublishingPage({
   changed: scheduleRender,
   navigate: navigateTo,
   confirm: confirmDestructiveAction,
+  composerContent: organizationComposerContent,
   onReviewRequired: () =>
     showToast(
       "Edits saved. Submit the updated draft for review before approval.",

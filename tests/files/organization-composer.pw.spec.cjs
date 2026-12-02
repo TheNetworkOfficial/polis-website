@@ -652,6 +652,9 @@ test("stale draft edits fail before the approval action", async ({ page }) => {
   await page.goto(`${BASE}/drafts/draft-one`);
   await expect(page.locator("[data-create-caption-input]")).toBeEnabled();
   await page
+    .locator("[data-create-caption-input]")
+    .fill("Edited during review");
+  await page
     .getByRole("button", { name: "Approve and publish", exact: true })
     .click();
   await expect(page.locator(".shared-page__error")).toContainText(
@@ -660,6 +663,37 @@ test("stale draft edits fail before the approval action", async ({ page }) => {
   expect(
     f.writes.filter((write) => write.path.endsWith("/approve")),
   ).toHaveLength(0);
+});
+
+test("approving an untouched pending draft publishes its reviewed version without a save", async ({
+  page,
+}) => {
+  const f = await fixture(page, {
+    permissions: ["posts_approve_manage"],
+    draft: {
+      draftId: "draft-one",
+      version: 4,
+      state: "pending_approval",
+      actorUserId: "writer",
+      content: {
+        type: "image",
+        imageUrl: "/test-media/photo.png",
+        visibility: "public",
+        description: "Approval review",
+      },
+    },
+  });
+  await page.goto(`${BASE}/drafts/draft-one`);
+  await page
+    .getByRole("button", { name: "Approve and publish", exact: true })
+    .click();
+  await expect
+    .poll(() => f.writes.filter((w) => w.path.endsWith("/approve")).length)
+    .toBe(1);
+  expect(f.writes.filter((w) => w.method === "PATCH")).toEqual([]);
+  expect(
+    f.writes.find((w) => w.path.endsWith("/approve")).body.expectedVersion,
+  ).toBe(4);
 });
 
 test("saved ordinary video opens in the shared editor and saves a recipe without reupload", async ({
