@@ -497,6 +497,9 @@ async function refresh({ reconcile = false } = {}) {
     if (Number.isSafeInteger(plan.planAllowanceCents) && plan.planAllowanceCents > 0 && (plan.available || plan.active)) {
       elements.credits.textContent = `Includes ${money.format(plan.planAllowanceCents / 100)} in Boost credit each paid month. Unused credit expires at the end of the billing period.`;
       elements.credits.hidden = false;
+    } else if (plan.futureMonthlyBoostCreditCents === 300) {
+      elements.credits.textContent = "Schedule posts, manage audience groups, customize branding, and publish to supported, connected destinations. Your $3 monthly Boost credit starts when Boost launches. No credit accrues before launch.";
+      elements.credits.hidden = false;
     }
     if (plan.active) {
       elements.title.textContent = "Manage subscription";
@@ -553,7 +556,7 @@ async function attempt(action) {
       elements.payment.hidden = true;
       elements.summary.hidden = true;
       showAction(null);
-      showStatus("Personal Premium sales are paused while Boost coverage expands.");
+      showStatus("Personal Premium subscriptions are currently unavailable.");
     } else if (error.message === "checkout_expired") {
       window.sessionStorage.removeItem(intentKey);
       showStatus("Checkout expired. Continue to open a new checkout.");
