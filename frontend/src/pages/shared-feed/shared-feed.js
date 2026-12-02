@@ -2,6 +2,7 @@ import "../../css/polis-design-system.css";
 import "./css/shared-feed.css";
 import "./css/civic-neon.css";
 import "./css/policy-acceptance.css";
+import { createMetaPublishingScope } from "./scripts/metaPublishingScope.js";
 import { createPolicyAcceptanceController } from "./scripts/policyAcceptance.js";
 import { contactStateOptions } from "./scripts/organizationContactPresentation.js";
 import "./css/texting-workspace.css";
@@ -687,6 +688,13 @@ const publicCoalitionProfile = createPublicCoalitionProfile({
   },
 });
 const organizationSocialResources = new Map();
+const polisMetaPublishingScope = createMetaPublishingScope({
+  getScope: currentOrganizationWorkspaceContext,
+  getSocial: activeSocialResource,
+  apiBase: activeSocialApiBase,
+  fetchJson: (...args) => fetchJson(...args),
+  escapeHtml,
+});
 
 function currentOrganizationWorkspaceContext() {
   const route = getCurrentRoute();
@@ -50672,7 +50680,7 @@ function normalizeSettingsProvider(value) {
 }
 
 function getSettingsSocialProviders() {
-  return [
+  return polisMetaPublishingScope.providers([
     {
       key: "meta",
       label: "Meta",
@@ -50709,7 +50717,7 @@ function getSettingsSocialProviders() {
       family: "AT Protocol",
       description: "Bluesky publishing with handle and app password.",
     },
-  ];
+  ]);
 }
 
 function providerLabel(provider) {
@@ -50839,7 +50847,7 @@ function normalizeSocialTarget(raw = {}) {
 
 function normalizeSocialConnection(raw = {}) {
   const provider = normalizeSettingsProvider(raw.provider) || "meta";
-  return {
+  return polisMetaPublishingScope.connection(raw, {
     connectionId: normalizeString(raw.connectionId || raw.id),
     provider,
     providerLabel:
@@ -50865,7 +50873,7 @@ function normalizeSocialConnection(raw = {}) {
     ),
     createdAt: raw.createdAt || null,
     updatedAt: raw.updatedAt || null,
-  };
+  });
 }
 
 function normalizePostReviewPreferences(raw = {}) {
@@ -59560,7 +59568,7 @@ function postComposerCrosspostTargets() {
   const connections = Array.isArray(activeSocialResource().connections)
     ? activeSocialResource().connections
     : [];
-  return connections.flatMap((connection) =>
+  return connections.filter((item) => !polisMetaPublishingScope.disconnectOnly(item)).flatMap((connection) =>
     (Array.isArray(connection.targets) ? connection.targets : [])
       .map((target) => ({
         ...target,
@@ -59740,6 +59748,8 @@ function postComposerCrosspostTargetDisabledReason(
 function firstInvalidPostComposerCrosspostSelection(
   composer = state.pages.create,
 ) {
+  const retired = polisMetaPublishingScope.retiredSelection(composer);
+  if (retired) return retired;
   if (composer.organization) {
     const available = new Set(
       postComposerCrosspostTargets().map(postComposerCrosspostSelectionKey),
@@ -64311,6 +64321,10 @@ function findSettingsConnection(provider) {
 
 async function startSettingsSocialConnection(provider, options = {}) {
   const normalizedProvider = normalizeSettingsProvider(provider);
+  if (normalizedProvider === "threads" && !polisMetaPublishingScope.isOrganization()) {
+    showToast("Connect Threads from an organization workspace.");
+    return;
+  }
   if (!normalizedProvider) {
     showToast("Choose a provider to connect.");
     return;
@@ -65978,6 +65992,7 @@ function crosspostStatusTone(status = "") {
 function canRetryCrosspostJob(job = {}) {
   const status = normalizeString(job.status).toLowerCase();
   return Boolean(
+    !polisMetaPublishingScope.linkedInstagram(job.provider, job.targetKind, job.targetId) &&
     job.retryEligible !== false &&
       ["failed", "canceled", "cancelled"].includes(status),
   );
@@ -71065,7 +71080,7 @@ function renderPostComposerCrosspostPanel(composer) {
     ? { item: null }
     : state.pages.settings.crosspost;
   const connections = Array.isArray(social.connections)
-    ? social.connections
+    ? social.connections.filter((item) => !polisMetaPublishingScope.disconnectOnly(item))
     : [];
   const targets = postComposerCrosspostTargets();
   const selectedTargets = postComposerSelectedCrosspostTargets(composer);
@@ -71081,7 +71096,7 @@ function renderPostComposerCrosspostPanel(composer) {
   const invalidSelection = firstInvalidPostComposerCrosspostSelection(composer);
   let statusTitle = "Connect accounts";
   let statusCopy =
-    "Share to Instagram, Threads, YouTube, and other connected services from the app review flow.";
+    "Choose a connected account to share this post from Polis.";
   let tone = "setup";
   if (visibility !== "public") {
     statusTitle = "Crossposting unavailable";
@@ -71125,7 +71140,7 @@ function renderPostComposerCrosspostPanel(composer) {
     }
     ${
       invalidSelection
-        ? `<div class="shared-create-inline-status is-error">${escapeHtml(`${invalidSelection.target.label || "Publish target"}: ${invalidSelection.reason}`)}${composer.organization ? '<button class="shared-feed-chip" type="button" data-action="post-composer-clear-unavailable-crossposts">Remove unavailable selections</button>' : ""}</div>`
+        ? `<div class="shared-create-inline-status is-error">${escapeHtml(`${invalidSelection.target.label || "Publish target"}: ${invalidSelection.reason}`)}${composer.organization || invalidSelection.retiredScope ? '<button class="shared-feed-chip" type="button" data-action="post-composer-clear-unavailable-crossposts">Remove unavailable selections</button>' : ""}</div>`
         : ""
     }
     ${
@@ -119070,7 +119085,7 @@ function renderSettingsAuthGate() {
   const settingsFeatures = [
     [
       "Connected accounts",
-      "Meta, Instagram, Threads, Bluesky, and publishing targets.",
+      "Facebook Pages, direct Instagram connections, and other publishing targets.",
     ],
     [
       "Privacy & Safety",
@@ -119315,7 +119330,7 @@ function getSettingsSocialProviderLanes() {
     {
       key: "meta-family",
       label: "Meta surfaces",
-      description: "Facebook pages, Instagram, and Threads publishing.",
+      description: "Facebook Pages and direct Instagram publishing. Threads is available for organizations.",
       providers: ["meta", "instagram", "threads"],
     },
     {
@@ -119347,6 +119362,9 @@ function settingsConnectionNeedsAttention(connection) {
 }
 
 function settingsConnectionReadiness(provider, connection) {
+  if (connection && polisMetaPublishingScope.disconnectOnly(connection)) {
+    return { label: "Disconnect only", detail: "Threads publishing is available from an organization workspace.", tone: "muted" };
+  }
   if (!connection) {
     return {
       label: "Not connected",
@@ -119797,7 +119815,7 @@ function renderSettingsOverview() {
           {
             icon: "settings",
             title: "Connected accounts",
-            copy: "Manage Meta, Instagram, Threads, YouTube, X, and Bluesky publishing.",
+            copy: "Manage Facebook Pages, direct Instagram connections, YouTube, X, and Bluesky publishing.",
             route: "/settings/connected-accounts",
             meta: `${formatCount(connections.length)} linked`,
           },
@@ -120097,7 +120115,7 @@ function renderSettingsProviderCard(provider, selectedConnection) {
     social.actionPendingKey.includes(provider.key) ||
     (connection?.connectionId &&
       social.actionPendingKey.includes(connection.connectionId));
-  return `<article class="shared-settings-provider${isConnected ? " is-connected" : ""}">
+  return polisMetaPublishingScope.card(provider, connection, `<article class="shared-settings-provider${isConnected ? " is-connected" : ""}">
     <div class="shared-settings-provider__top">
       ${renderSettingsProviderAvatar(provider, connection)}
       <div>
@@ -120137,7 +120155,7 @@ function renderSettingsProviderCard(provider, selectedConnection) {
           </div>
           ${renderSettingsBlueskyManualForm(provider.key, providerBusy)}`
     }
-  </article>`;
+  </article>`);
 }
 
 function renderSettingsConnectedAccounts() {
@@ -120173,6 +120191,7 @@ function renderSettingsConnectedAccounts() {
           .join("")}
       </div>
       </fieldset>
+      ${polisMetaPublishingScope.readOnlyReaders()}
     </section>
   </div>`;
 }
@@ -133846,6 +133865,10 @@ async function handleRootClick(event) {
     return;
   }
 
+  if (action === "settings-threads-own-posts") {
+    await polisMetaPublishingScope.readOwnPosts(target);
+    return;
+  }
   if (action === "settings-social-refresh") {
     refreshSettingsSocialConnection(
       target.getAttribute("data-connection-id"),
