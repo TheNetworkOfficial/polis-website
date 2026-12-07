@@ -216,6 +216,7 @@ export function createOrganizationPublishingPage({
     };
     composer.organizationSocial = {
       connections: connectionsResult.connections || [],
+      availability: { providers: connectionsResult.providerAvailability },
       loaded: !connectionsResult.error,
       loading: false,
       error: connectionsResult.error || "",

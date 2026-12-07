@@ -18,6 +18,120 @@ const account = {
 const org = { scopeType: "coalition", scopeId: "example" };
 const providers = [{ key: "meta" }, { key: "instagram" }, { key: "threads" }];
 
+test("new reviewed providers require an explicit boolean in the current workspace", () => {
+  let scope = null;
+  let social = { connections: [] };
+  const policy = createMetaPublishingScope({
+    getScope: () => scope,
+    getSocial: () => social,
+    escapeHtml: String,
+  });
+  const pending = () =>
+    policy.card(
+      { key: "meta", label: "Facebook Pages", description: "Facebook Pages" },
+      null,
+      "Connect",
+    );
+  for (const value of [
+    undefined,
+    {},
+    { meta: {} },
+    { meta: { canStartNewConnection: "true" } },
+    { meta: { canStartNewConnection: false } },
+  ]) {
+    social.availability = { providers: value };
+    assert.match(pending(), /Awaiting Approval/);
+    assert.doesNotMatch(pending(), /data-action=/);
+    assert.equal(
+      policy.startRequest("meta", null, true).message,
+      "Awaiting Approval",
+    );
+    assert.equal(policy.canStartNew("bluesky"), true);
+  }
+  social.availability.providers = {
+    meta: { canStartNewConnection: true },
+    threads: { canStartNewConnection: true },
+  };
+  assert.equal(pending(), "Connect");
+  assert.deepEqual(policy.startRequest("meta", null, true), {
+    body: { allowCrosspostMentions: true },
+  });
+  assert.equal(policy.canStartNew("threads"), false);
+  scope = org;
+  social = {
+    connections: [],
+    availability: { providers: { instagram: { canStartNewConnection: true } } },
+  };
+  assert.equal(policy.canStartNew("meta"), false);
+  assert.equal(policy.canStartNew("instagram"), true);
+  assert.equal(policy.canStartNew("threads"), false);
+});
+
+test("existing account actions retain their identity, consent, and disconnect-only rules", () => {
+  const first = { ...account, allowCrosspostMentions: true };
+  const second = {
+    ...account,
+    connectionId: "CONN#threads#2",
+    allowCrosspostMentions: false,
+  };
+  const policy = fixture(org, [first, second]);
+  assert.equal(policy.card({ key: "threads" }, second, "Existing"), "Existing");
+  assert.deepEqual(policy.startRequest("threads", second.connectionId, true), {
+    body: { connectionId: second.connectionId, allowCrosspostMentions: false },
+  });
+  assert.ok(
+    policy.startRequest("instagram", second.connectionId, false).message,
+  );
+  assert.ok(policy.startRequest("threads", "missing", true).message);
+  assert.ok(
+    fixture(null, [first]).startRequest("threads", first.connectionId, true)
+      .message,
+  );
+  assert.ok(
+    fixture(org, [{ ...first, disconnectOnly: true }]).startRequest(
+      "threads",
+      first.connectionId,
+      true,
+    ).message,
+  );
+  assert.deepEqual(policy.startRequest("x", "unrelated", true), {
+    body: { allowCrosspostMentions: true },
+  });
+});
+
+test("a newly imposed server hold updates just its provider when the start returns 403", () => {
+  const social = {
+    connections: [],
+    availability: {
+      providers: {
+        meta: { canStartNewConnection: true },
+        instagram: { canStartNewConnection: true },
+      },
+    },
+  };
+  const policy = createMetaPublishingScope({
+    getScope: () => org,
+    getSocial: () => social,
+  });
+  assert.equal(
+    policy.startError(social, "meta", {
+      status: 403,
+      payload: { error: "forbidden" },
+    }),
+    "",
+  );
+  assert.equal(policy.canStartNew("meta"), true);
+  assert.equal(
+    policy.startError(social, "meta", {
+      status: 403,
+      payload: { error: "provider_pending_approval" },
+    }),
+    "Awaiting Approval",
+  );
+  assert.equal(policy.canStartNew("meta"), false);
+  assert.equal(policy.canStartNew("instagram"), true);
+});
+
 test("personal Threads has no new connection and a legacy grant offers only disconnect", () => {
   assert.deepEqual(
     fixture()

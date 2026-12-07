@@ -19,6 +19,64 @@ export function createMetaPublishingScope({
     connection?.disconnectOnly === true ||
     (connection?.provider === "threads" && !isOrganization());
 
+  const requiresApproval = (provider) =>
+    ["meta", "instagram", "threads"].includes(provider);
+  const canStartNew = (provider) =>
+    !requiresApproval(provider) ||
+    (getSocial().availability?.providers?.[provider]?.canStartNewConnection ===
+      true &&
+      (provider !== "threads" || isOrganization()));
+
+  const pendingStatus = {
+    label: "Awaiting Approval",
+    detail:
+      "New connections will be available after Meta approves this integration.",
+    tone: "pending",
+  };
+
+  function startRequest(provider, connectionId, allowCrosspostMentions) {
+    const body = { allowCrosspostMentions };
+    if (!requiresApproval(provider)) return { body };
+    if (provider === "threads" && !isOrganization())
+      return { message: "Connect Threads from an organization workspace." };
+    if (!connectionId)
+      return canStartNew(provider)
+        ? { body }
+        : { message: pendingStatus.label };
+    const connection = getSocial().connections.find(
+      (item) =>
+        item.provider === provider && item.connectionId === connectionId,
+    );
+    if (!connection || disconnectOnly(connection))
+      return {
+        message: "Refresh connected accounts to check this connection.",
+      };
+    return {
+      body: {
+        allowCrosspostMentions: connection.allowCrosspostMentions,
+        connectionId,
+      },
+    };
+  }
+
+  function startError(social, provider, error) {
+    if (
+      !requiresApproval(provider) ||
+      error?.status !== 403 ||
+      ![error.payload?.error, error.payload?.code].includes(
+        "provider_pending_approval",
+      )
+    )
+      return "";
+    social.availability = {
+      providers: {
+        ...social.availability?.providers,
+        [provider]: { canStartNewConnection: false },
+      },
+    };
+    return pendingStatus.label;
+  }
+
   function providers(items) {
     const includeThreads =
       isOrganization() ||
@@ -91,6 +149,9 @@ export function createMetaPublishingScope({
   }
 
   function card(provider, item, original) {
+    if (!item && !canStartNew(provider.key)) {
+      return `<article class="shared-settings-provider"><div class="shared-settings-provider__top"><div><h3>${escapeHtml(provider.label)}</h3><p>${escapeHtml(provider.description)}</p></div><span class="shared-settings-status">${pendingStatus.label}</span></div><p>${pendingStatus.detail}</p></article>`;
+    }
     if (item && disconnectOnly(item)) {
       return `<article class="shared-settings-provider"><div class="shared-settings-provider__top"><div><h3>${escapeHtml(provider.label)}</h3><p>${escapeHtml(item.accountLabel)}</p></div></div>
         <p>Threads publishing is available in organization workspaces. You can disconnect this personal account here.</p>
@@ -254,6 +315,10 @@ export function createMetaPublishingScope({
 
   return {
     isOrganization,
+    canStartNew,
+    pendingStatus,
+    startRequest,
+    startError,
     linkedInstagram,
     disconnectOnly,
     providers,

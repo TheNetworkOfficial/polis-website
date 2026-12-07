@@ -63375,6 +63375,8 @@ async function loadSettingsSocialConnections({ refresh = false } = {}) {
   if (social.loaded && !refresh) {
     return;
   }
+  const availability = {};
+  social.availability = availability;
   social.loading = true;
   social.error = "";
   scheduleRender();
@@ -63385,6 +63387,7 @@ async function loadSettingsSocialConnections({ refresh = false } = {}) {
       social.organizationName = workspace.displayName;
     }
     const payload = await fetchJson(apiBase, { auth: true });
+    availability.providers = payload.providerAvailability;
     social.connections = readArrayPayload(payload, ["connections"])
       .map(normalizeSocialConnection)
       .filter((connection) => connection.connectionId || connection.provider);
@@ -64334,6 +64337,15 @@ async function startSettingsSocialConnection(provider, options = {}) {
     typeof options.allowCrosspostMentions === "boolean"
       ? options.allowCrosspostMentions
       : true;
+  const request = polisMetaPublishingScope.startRequest(
+    normalizedProvider,
+    options.connectionId,
+    allowCrosspostMentions,
+  );
+  if (request.message) {
+    showToast(request.message);
+    return;
+  }
   if (normalizedProvider === "bluesky" && !options.forceOAuth) {
     social.manualProvider = "bluesky";
     scheduleRender();
@@ -64348,7 +64360,7 @@ async function startSettingsSocialConnection(provider, options = {}) {
       {
         auth: true,
         method: "POST",
-        body: { allowCrosspostMentions },
+        body: request.body,
       },
     );
     const connectMode = normalizeString(payload.connectMode);
@@ -64362,7 +64374,8 @@ async function startSettingsSocialConnection(provider, options = {}) {
     }
     window.location.assign(authorizationUrl);
   } catch (error) {
-    social.error = settingsErrorMessage(error, "Connection start failed.");
+    social.error = polisMetaPublishingScope.startError(social, normalizedProvider, error) ||
+      settingsErrorMessage(error, "Connection start failed.");
     showToast(social.error);
   } finally {
     social.actionPendingKey = "";
@@ -119366,6 +119379,8 @@ function settingsConnectionReadiness(provider, connection) {
     return { label: "Disconnect only", detail: "Threads publishing is available from an organization workspace.", tone: "muted" };
   }
   if (!connection) {
+    if (!polisMetaPublishingScope.canStartNew(provider.key))
+      return polisMetaPublishingScope.pendingStatus;
     return {
       label: "Not connected",
       detail: `${provider.label} is available when this channel is needed.`,
@@ -120143,7 +120158,7 @@ function renderSettingsProviderCard(provider, selectedConnection) {
           ${renderSettingsMentionConsent(connection)}
           <div class="shared-settings-provider__actions">
             <button class="shared-feed-chip" type="button" data-action="settings-social-refresh" data-connection-id="${escapeHtml(connection.connectionId)}"${disabledAttr(busy)}>Refresh targets</button>
-            <button class="shared-feed-chip" type="button" data-action="settings-social-connect" data-provider="${escapeHtml(provider.key)}" data-reconnect="true"${disabledAttr(providerBusy)}>Reconnect</button>
+            <button class="shared-feed-chip" type="button" data-action="settings-social-connect" data-provider="${escapeHtml(provider.key)}" data-reconnect="true" data-connection-id="${escapeHtml(connection.connectionId)}"${disabledAttr(providerBusy)}>Reconnect</button>
             <button class="shared-feed-chip" type="button" data-action="settings-social-disconnect" data-connection-id="${escapeHtml(connection.connectionId)}"${disabledAttr(busy)}>Disconnect</button>
           </div>`
         : `<label class="shared-settings-toggle">
@@ -133850,6 +133865,7 @@ async function handleRootClick(event) {
         )
       : null;
     startSettingsSocialConnection(provider, {
+      connectionId: target.getAttribute("data-connection-id"),
       allowCrosspostMentions: consentInput
         ? consentInput.checked === true
         : true,
