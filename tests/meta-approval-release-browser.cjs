@@ -94,6 +94,12 @@ async function scenario(browser, variant, personal) {
     }),
   );
   const posts = [];
+  const recoveryMessage = {
+    legacyPending:
+      "The saved Facebook authorization could not be verified. Keep this connection and contact Polis support while new Facebook connections are awaiting approval.",
+    legacyEnabled:
+      "The saved provider account could not be verified. To replace it, disconnect the saved account, then choose Connect and authorize the account again.",
+  };
   let state = "missing",
     requestCount = 0,
     assetSeen = false;
@@ -112,14 +118,12 @@ async function scenario(browser, variant, personal) {
     ],
   });
   const card = (key) =>
-    page
-      .locator(".shared-settings-provider")
-      .filter({
-        has: page.getByRole("heading", {
-          name: providerNames[key] || key,
-          exact: true,
-        }),
-      });
+    page.locator(".shared-settings-provider").filter({
+      has: page.getByRole("heading", {
+        name: providerNames[key] || key,
+        exact: true,
+      }),
+    });
   const awaiting = (key) =>
     card(key).getByText("Awaiting Approval", { exact: true });
   await page.route(/\/scripts\/shared-feed[^/]*\.js(?:\?|$)/, (route) => {
@@ -139,6 +143,15 @@ async function scenario(browser, variant, personal) {
     if (req.method() === "POST") {
       assert(pathname.startsWith(expectedBase + "/"));
       posts.push({ path: pathname, body: req.postDataJSON() });
+      const message =
+        state === "newCollision"
+          ? recoveryMessage.legacyEnabled
+          : recoveryMessage[state];
+      if (message)
+        return route.fulfill({
+          status: 409,
+          json: { ok: false, error: "connection_identity_unverified", message },
+        });
       return route.fulfill({
         status: 403,
         json: { error: "provider_pending_approval" },
@@ -154,7 +167,9 @@ async function scenario(browser, variant, personal) {
       });
     const payload = {
       connections:
-        state === "existing"
+        state === "existing" ||
+        state === "legacyPending" ||
+        state === "legacyEnabled"
           ? [connection("first", true), connection("second", false)]
           : [],
     };
@@ -166,6 +181,10 @@ async function scenario(browser, variant, personal) {
       };
     if (state === "existing")
       payload.providerAvailability = { meta: { canStartNewConnection: false } };
+    if (recoveryMessage[state] || state === "newCollision")
+      payload.providerAvailability = {
+        meta: { canStartNewConnection: state !== "legacyPending" },
+      };
     return route.fulfill({ json: payload });
   });
   const reload = async (next) => {
@@ -234,6 +253,49 @@ async function scenario(browser, variant, personal) {
       path: expectedBase + "/meta/start",
       body: { allowCrosspostMentions: false, connectionId: "CONN#meta#second" },
     });
+    const notice = page.locator(".shared-page__error");
+    for (const next of ["legacyPending", "legacyEnabled"]) {
+      await reload(next);
+      await second
+        .getByRole("button", { name: "Reconnect", exact: true })
+        .click();
+      await expect(
+        notice.filter({ hasText: recoveryMessage[next] }).first(),
+      ).toBeVisible();
+      await expect(card("meta")).toHaveCount(2);
+      await expect(
+        second.getByRole("button", { name: "Reconnect", exact: true }),
+      ).toBeEnabled();
+      await expect(
+        second.getByRole("button", { name: "Disconnect", exact: true }),
+      ).toBeEnabled();
+      await expect(
+        second.getByText("Destination second", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        card("meta").getByText("Destination first", { exact: true }),
+      ).toBeVisible();
+      await expect(awaiting("meta")).toHaveCount(0);
+    }
+    await reload("newCollision");
+    await card("meta")
+      .getByRole("button", { name: "Connect", exact: true })
+      .click();
+    await expect(
+      notice.filter({ hasText: recoveryMessage.legacyEnabled }).first(),
+    ).toBeVisible();
+    await expect(
+      card("meta").getByRole("button", { name: "Connect", exact: true }),
+    ).toBeEnabled();
+    await expect(awaiting("meta")).toHaveCount(0);
+    assert.deepEqual(
+      posts.slice(2).map((item) => item.path),
+      Array(3).fill(expectedBase + "/meta/start"),
+    );
+    assert.deepEqual(
+      posts.slice(2).map((item) => item.body.connectionId),
+      ["CONN#meta#second", "CONN#meta#second", undefined],
+    );
     assert(assetSeen);
     assert.deepEqual(fixture.errors, []);
     records.push({
@@ -247,6 +309,8 @@ async function scenario(browser, variant, personal) {
         "provider denial",
         "failed refresh after allow",
         "existing second account reconnect identity and consent",
+        "409 before and after approval preserves both saved accounts and both destinations",
+        "409 new-connection collision preserves approval and displays the replacement instructions",
         "unrelated provider",
       ],
       sha256: hashes[variant].after,
