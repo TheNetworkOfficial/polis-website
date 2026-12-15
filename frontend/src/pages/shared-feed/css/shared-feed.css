@@ -50483,7 +50483,9 @@ button.shared-profile-stat:focus-visible,
   cursor: pointer;
 }
 
-#shared-feed-app .shared-create-file-chip input[type="file"] {
+/* The disabled input must stay transparent over the visible file label. */
+#shared-feed-app .shared-create-file-chip input[type="file"],
+#shared-feed-app .shared-create-file-chip input[type="file"]:disabled {
   position: absolute;
   inset: 0;
   opacity: 0;
