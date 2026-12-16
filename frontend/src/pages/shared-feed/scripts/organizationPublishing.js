@@ -1,3 +1,9 @@
+import {
+  organizationReviewMedia,
+  publicationHeaders,
+  publicationNotice,
+} from "./organizationPublicationModeration";
+
 const text = (value) => String(value ?? "").trim();
 const escape = (value) =>
   text(value).replace(
@@ -36,8 +42,10 @@ export function createOrganizationPublishingPage({
   navigate,
   confirm = async () => false,
   onReviewRequired = () => {},
+  publicationModerationClient = false,
   composerContent = (composer) => composer.existingContent,
 }) {
+  const capability = publicationHeaders(publicationModerationClient);
   async function request(...args) {
     try {
       return await rawRequest(...args);
@@ -129,7 +137,7 @@ export function createOrganizationPublishingPage({
           drafts[i] = (
             await request(
               `${organizationApiBase(scope)}/post-drafts/${encodeURIComponent(drafts[i].draftId)}`,
-              { auth: true },
+              { auth: true, ...capability },
             )
           ).draft;
         } catch {
@@ -173,8 +181,8 @@ export function createOrganizationPublishingPage({
     const [draftResult, audienceResult, connectionsResult] = await Promise.all([
       draftId
         ? request(
-            `${organizationApiBase(scope)}/post-drafts/${encodeURIComponent(draftId)}`,
-            { auth: true },
+            `${organizationApiBase(scope)}/post-drafts/${encodeURIComponent(draftId)}${publicationModerationClient === true ? "?includeModerationPreview=1" : ""}`,
+            { auth: true, ...capability },
           )
         : {},
       request(`${organizationApiBase(scope)}/audience-groups`, {
@@ -187,6 +195,7 @@ export function createOrganizationPublishingPage({
     if (!sameContext(scope))
       throw new Error("The active account changed. Reopen this draft.");
     const saved = draftResult.draft;
+    const privatePreviews = organizationReviewMedia(draftResult);
     const content = saved?.content || {};
     const permissions = organizationPostPermissions(workspace);
     const draftActorUserId = saved?.actorUserId || scope.userId;
@@ -198,6 +207,7 @@ export function createOrganizationPublishingPage({
       draftId: saved?.draftId || "",
       draftVersion: saved?.version,
       state: saved?.state || "editing",
+      publicationNotice: publicationNotice(saved),
       actorUserId: scope.userId,
       draftActorUserId,
       readOnly:
@@ -233,16 +243,17 @@ export function createOrganizationPublishingPage({
     composer.audienceGroupIds = (content.audienceGroupIds || []).join(",");
     composer.issueIds = (content.issueIds || []).join(",");
     composer.mediaType = content.type || "image";
-    composer.previewUrl =
-      content.imageUrl ||
-      content.mediaUrl ||
-      content.videoUrl ||
-      (content.type === "video" && content.cfUid
-        ? `https://videodelivery.net/${encodeURIComponent(content.cfUid)}/manifest/video.m3u8`
-        : "");
+    composer.previewUrl = privatePreviews
+      ? ""
+      : content.imageUrl ||
+        content.mediaUrl ||
+        content.videoUrl ||
+        (content.type === "video" && content.cfUid
+          ? `https://videodelivery.net/${encodeURIComponent(content.cfUid)}/manifest/video.m3u8`
+          : "");
     composer.hideActorAttribution = saved?.attributionVisible === false;
     const previews = [];
-    for (const item of content.mediaItems || []) {
+    for (const item of privatePreviews ? [] : content.mediaItems || []) {
       try {
         const preview = await request(
           `/api/files/assets/${encodeURIComponent(item.assetId)}/versions/${encodeURIComponent(item.sourceAssetVersionId)}/preview`,
@@ -262,7 +273,8 @@ export function createOrganizationPublishingPage({
     }
     if (!sameContext(scope))
       throw new Error("The active account changed. Reopen this draft.");
-    composer.organizationMedia = previews;
+    composer.organizationMedia = privatePreviews || previews;
+    composer.hasPrivateReviewMedia = Boolean(privatePreviews);
     const preferences = content.postReviewPreferences || {};
     for (const name of [
       "allowComments",
@@ -329,7 +341,12 @@ export function createOrganizationPublishingPage({
         : (
             await request(
               `${base}/post-drafts${record.draftId ? `/${encodeURIComponent(record.draftId)}` : ""}`,
-              { auth: true, method: record.draftId ? "PATCH" : "POST", body },
+              {
+                auth: true,
+                method: record.draftId ? "PATCH" : "POST",
+                ...capability,
+                body,
+              },
             )
           ).draft;
     if (!sameContext(scope))
@@ -344,6 +361,7 @@ export function createOrganizationPublishingPage({
         {
           auth: true,
           method: "POST",
+          ...capability,
           body: {
             expectedActorUserId: record.actorUserId,
             expectedVersion: saved.version,
@@ -353,8 +371,14 @@ export function createOrganizationPublishingPage({
       );
     }
     localStorage.removeItem(storageKey(scope));
-    if (sameContext(scope))
+    if (sameContext(scope)) {
+      // Refetch after the mutation. A previous live version can still be
+      // present in the cached queue while its replacement is under review.
+      generation++;
+      clearTimeout(timer);
+      resource = empty();
       navigate(`${organizationWorkspacePath(scope)}/work/publishing`);
+    }
     if (reviewRequired) onReviewRequired();
     return saved;
   }
@@ -488,7 +512,8 @@ export function createOrganizationPublishingPage({
         : "";
     const preview =
       schedule +
-      (composer.existingContent?.mediaItems?.length
+      (composer.existingContent?.mediaItems?.length &&
+      !composer.hasPrivateReviewMedia
         ? `<button class="shared-feed-chip" type="button" data-org-draft-action="refresh-media"${disabled}>Refresh media previews</button><button class="shared-feed-chip" type="button" data-org-draft-action="open-files"${disabled}>Open Files</button>`
         : "");
     if (
@@ -496,6 +521,8 @@ export function createOrganizationPublishingPage({
       composer.existingContent?.mediaItems?.length
     )
       return `${preview}<p>Choose replacement media in Files and create a new draft.</p>`;
+    if (author.publicationNotice)
+      return `${preview}<p role="status">${escape(author.publicationNotice)}</p>`;
     if (author.state === "published" && author.permissions.submit)
       return `${preview}<button class="shared-feed-chip" type="button" data-org-draft-action="revise"${disabled}>Create revision</button>`;
     if (author.readOnly || author.state === "publication_failed")
@@ -531,6 +558,7 @@ export function createOrganizationPublishingPage({
       return;
     }
     if (action === "refresh-media") {
+      if (composer.hasPrivateReviewMedia) return;
       composer.pending = true;
       changed();
       try {
@@ -612,14 +640,15 @@ export function createOrganizationPublishingPage({
       ${!resource.loading && !resource.error && !resource.drafts.length ? "<p>No drafts yet.</p>" : ""}
       ${resource.drafts
         .map((d) => {
-          const published = d.state === "published";
+          const notice = publicationNotice(d);
+          const published = d.state === "published" && !notice;
           const postId = d.livePostId || d.publicationPostId;
           const publicPost =
             published &&
             postId &&
             (d.content?.visibility || "public") === "public";
           return `<article class="shared-settings-panel"><h2>${escape(d.description || d.content?.description || "Organization draft")}</h2>
-        <p>${escape(text(d.state).replaceAll("_", " "))}</p>
+        <p>${escape(notice || text(d.state).replaceAll("_", " "))}</p>
         <div class="shared-create-actions">
           ${publicPost ? `<a class="shared-feed-chip" href="/posts/${encodeURIComponent(postId)}">View post</a>` : ""}
           <a class="shared-feed-chip" href="${base}/work/publishing/drafts/${encodeURIComponent(d.draftId)}">${published ? "Publication details" : "Open draft"}</a>

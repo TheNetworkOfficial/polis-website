@@ -117,6 +117,8 @@ test("an exact resolved hold does not reappear when storage deletion fails", asy
     sessionStorage: globalThis.sessionStorage,
   };
   globalThis.document = {
+    querySelectorAll: () => [],
+    querySelector: () => null,
     hidden: false,
     addEventListener() {},
     removeEventListener() {},

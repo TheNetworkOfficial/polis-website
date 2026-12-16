@@ -267,6 +267,34 @@ function fixture(
   };
 }
 
+/** Reach the full recipient rows through the same menu as a volunteer. */
+async function openRecipients(f) {
+  assert.match(f.page.render(), /data-workspace-action="compact-more"/);
+  await f.click("compact-more");
+  assert.match(
+    f.page.render(),
+    /data-workspace-action="compact-panel" data-value="recipients"/,
+  );
+  await f.click("compact-panel", "recipients");
+  assert.match(f.page.render(), /Assigned recipients/);
+}
+
+/** A stale action on a held row must never dispatch a second request. */
+async function assertHeld(f) {
+  assert.match(
+    f.page.render(),
+    /data-workspace-action="queue-confirm" data-value="item-1" disabled/,
+  );
+  const attempts = () =>
+    f.calls.filter((c) => c.url.endsWith("/confirm")).length;
+  const before = attempts();
+  await f.click("queue-confirm", "item-1");
+  assert.equal(attempts(), before);
+  assert.ok(
+    f.storage.has("polis.texting.uncertain.admin:org:queue:campaign:item-1"),
+  );
+}
+
 for (const stream of ["standard", "opt_in"])
   test(`${stream} MMS continues past an uncertain recipient and ignores stale image events`, async (t) => {
     const f = fixture(t, { media: true, stream });
@@ -285,10 +313,8 @@ for (const stream of ["standard", "opt_in"])
       f.page.render(),
       /data-workspace-action="queue-confirm" data-value="item-2">Send/,
     );
-    assert.match(
-      f.page.render(),
-      /data-workspace-action="queue-confirm" data-value="item-1" disabled/,
-    );
+    await openRecipients(f);
+    await assertHeld(f);
     await f.click("queue-confirm", "item-2");
     assert.deepEqual(
       f.calls
@@ -345,7 +371,9 @@ test("post-dispatch network failures preserve queue holds", async (t) => {
     "1",
   );
   await f.click("queue-status");
+  await openRecipients(f);
   assert.match(f.page.render(), /Delivery needs review/);
+  await assertHeld(f);
 });
 
 test("legacy queue recovery persists its request across response loss and requires a separate confirmation", async (t) => {
@@ -382,9 +410,10 @@ test("explicit preview refresh fences the old receipt without sending and surviv
     key = "polis.texting.uncertain.admin:org:queue:campaign:item-1";
   await f.page.load();
   await f.click("queue-load");
+  await openRecipients(f);
   assert.match(
     f.page.render(),
-    /data-workspace-action="queue-refresh-content"/,
+    /data-workspace-action="queue-refresh-content" data-value="item-1"/,
   );
   f.setRecoveryMode("lost_response");
   await f.click("queue-refresh-content", "item-1");
@@ -441,8 +470,10 @@ for (const mode of ["unknown", "unverified"])
     assert.equal(f.storage.has(key), true);
     assert.match(
       f.page.render(),
-      /data-workspace-action="queue-confirm"[^>]*disabled/,
+      /data-workspace-action="queue-confirm" data-value="item-2"/,
     );
+    await openRecipients(f);
+    await assertHeld(f);
     assert.equal(f.calls.filter((c) => c.url.endsWith("/confirm")).length, 0);
   });
 

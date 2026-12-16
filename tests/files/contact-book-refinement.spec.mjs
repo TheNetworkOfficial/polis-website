@@ -2,25 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
-const urls = new Map();
-async function loadUrl(name) {
-  if (urls.has(name)) return urls.get(name);
-  let source = await readFile(
-    new URL(
-      `../../frontend/src/pages/shared-feed/scripts/${name}.js`,
-      import.meta.url,
-    ),
-    "utf8",
-  );
-  source = source.replace(/^import\s+"[^"\n]+\.css";\r?\n/gm, "");
-  for (const match of [
-    ...source.matchAll(/from "\.\/((?:texting|organization|canvassing)\w+)"/g),
-  ])
-    source = source.replaceAll(match[0], `from "${await loadUrl(match[1])}"`);
-  const url = `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
-  urls.set(name, url);
-  return url;
-}
+import { moduleUrl as loadUrl } from "../texting/module-fixture.mjs";
+
 const { simpleContactFields, contactDistrictLabel, orderedContactTags } =
   await import(await loadUrl("organizationContactPresentation"));
 const { loadContactCities } = await import(
@@ -99,11 +82,21 @@ test("expired unsent provider leases expose release guidance without Send or Ski
     billing: () => null,
     workspace: () => ({}),
     sendHeld: () => false,
+    contactApi: { invalidate() {} },
   });
   const html = controller.render("send");
   assert.match(html, /Recipient assignment expired/);
   assert.match(html, /provider release before reassignment/);
+  assert.doesNotMatch(html, /Next recipient/);
   assert.doesNotMatch(html, /data-workspace-action="queue-(confirm|skip)"/);
+  assert.equal(controller.localAction("compact-panel", "recipients"), true);
+  const recipients = controller.render("send");
+  assert.match(recipients, /Assigned recipients/);
+  assert.doesNotMatch(
+    recipients,
+    /data-workspace-action="queue-(confirm|skip)"/,
+  );
+  controller.dispose();
 });
 
 test("simple fields exclude map coordinates only, districts retain source values, tags use actual counts", () => {

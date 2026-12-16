@@ -37,7 +37,7 @@ test("held bounded imports suppress mutation controls and explain limits without
   );
   assert.match(
     model.ballotPreparationMessage("ballot_preparation_job_active"),
-    /still running/,
+    /unfinished county-file operation.*Resume the existing upload.*check the current voter-ID export/,
   );
   assert.match(
     model.ballotPreparationMessage("ballot_preparation_job_busy"),

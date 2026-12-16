@@ -18,6 +18,7 @@ function fixture({
   handler,
   confirm,
   onReviewRequired,
+  publicationModerationClient,
 } = {}) {
   let scope = { userId: "actor", scopeType: "coalition", scopeId: "org-one" };
   const calls = [],
@@ -28,6 +29,7 @@ function fixture({
     navigate: (path) => navigations.push(path),
     confirm,
     onReviewRequired,
+    publicationModerationClient,
     request: async (path, options = {}) => {
       calls.push({ path, ...options });
       const custom = await handler?.(path, options);
@@ -91,6 +93,121 @@ test("the publishing queue links public posts and preserves publication details"
   assert.match(markup, /href="\/posts\/public-post">View post/);
   assert.doesNotMatch(markup, /href="\/posts\/private-post"/);
   assert.match(markup, /publishing\/drafts\/draft-two">Publication details/);
+});
+
+test("organization mutations advertise only an explicit publication capability and retain reviewed IDs", async () => {
+  for (const enabled of [undefined, false, "true", true]) {
+    const { page, calls } = fixture({
+      publicationModerationClient: enabled,
+      permissions: ["posts_publish_direct"],
+    });
+    const composer = {};
+    await page.prepareComposer(composer);
+    const requestId = composer.organization.requestId;
+    await page.saveComposer(
+      composer,
+      {
+        type: "video",
+        cfUid: "private-video",
+        ...(enabled === true
+          ? {
+              publicationModerationDraftId: requestId,
+              publicationModerationCoverAssetId: "cover",
+            }
+          : {}),
+      },
+      "direct-publish",
+    );
+    const writes = calls.filter((call) => call.method === "POST");
+    assert.equal(writes.length, 2);
+    assert.equal(writes[0].body.clientRequestId, requestId);
+    assert.equal(writes[1].body.expectedVersion, 5);
+    assert.equal(
+      writes[0].body.publicationModerationDraftId,
+      enabled === true ? requestId : undefined,
+    );
+    assert.equal(
+      writes[0].body.publicationModerationCoverAssetId,
+      enabled === true ? "cover" : undefined,
+    );
+    for (const write of writes)
+      assert.equal(
+        write.headers?.["X-Polis-Publication-Moderation"],
+        enabled === true ? "1" : undefined,
+      );
+  }
+});
+
+test("held organization versions never link to the public post or fall back to an old provider URL", async () => {
+  const draft = {
+    state: "published",
+    draftId: "held",
+    livePostId: "previous",
+    publicationModerationStatus: "under_review",
+    publicationModerationRevision: "new",
+    content: { type: "video", cfUid: "provider", visibility: "public" },
+  };
+  for (const enabled of [false, true]) {
+    const { page, calls } = fixture({
+      publicationModerationClient: enabled,
+      handler: (path) => {
+        if (path.includes("/post-drafts?")) return { drafts: [draft] };
+        if (path.endsWith("/held")) return { draft };
+        if (path.endsWith("/held?includeModerationPreview=1"))
+          return {
+            draft,
+            publicationModerationPreview: [
+              {
+                kind: "image",
+                url: "https://private.test/grant",
+                expiresAt: Date.now() + 60000,
+              },
+            ],
+          };
+      },
+    });
+    await page.load();
+    assert.doesNotMatch(page.render(), /View post|\/posts\/previous/);
+    assert.match(page.render(), /under review/);
+    const composer = {};
+    await page.prepareComposer(composer, { draftId: "held" });
+    assert.equal(composer.previewUrl, "");
+    assert.equal(
+      composer.organizationMedia[0].url,
+      enabled ? "https://private.test/grant" : undefined,
+    );
+    assert.equal(
+      calls.some(({ path }) => path.includes("includeModerationPreview=1")),
+      enabled,
+    );
+    assert.doesNotMatch(JSON.stringify(composer.organization), /private.test/);
+  }
+});
+
+test("an unchanged checked draft forwards capability on approval without overwriting the reviewed version", async () => {
+  const draft = {
+    draftId: "review",
+    state: "pending_approval",
+    version: 6,
+    actorUserId: "contributor",
+    content: { type: "image", publicationModerationDraftId: "original" },
+  };
+  const { page, calls } = fixture({
+    publicationModerationClient: true,
+    permissions: ["posts_approve_manage"],
+    handler: (path) =>
+      path.endsWith("/review?includeModerationPreview=1")
+        ? { draft }
+        : undefined,
+  });
+  const composer = {};
+  await page.prepareComposer(composer, { draftId: "review" });
+  await page.saveComposer(composer, composer.existingContent, "approve");
+  const writes = calls.filter((call) => call.method);
+  assert.equal(writes.length, 1);
+  assert.match(writes[0].path, /review\/approve$/);
+  assert.equal(writes[0].body.expectedVersion, 6);
+  assert.equal(writes[0].headers["X-Polis-Publication-Moderation"], "1");
 });
 
 test("organization action respects roles and reviewing another author", async () => {

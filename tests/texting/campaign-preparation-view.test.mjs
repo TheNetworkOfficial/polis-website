@@ -209,6 +209,8 @@ test("a saved hold prevents another Prepare even when the local loading flag is 
     can: () => true,
     busy: () => false,
     guard: () => {},
+    workspace: () => ({ status: "configured", canSend: true }),
+    billing: () => ({ sendingBlocked: false }),
     context: () => ({ resourceId: "campaign-one" }),
     contactApi: { invalidate: () => {} },
     api: async (...args) => {

@@ -56,6 +56,7 @@ async function fixture(
   } = {},
 ) {
   const writes = [],
+    moderationOptIns = [],
     uploads = [],
     errors = [],
     sourceFetches = [];
@@ -121,6 +122,13 @@ async function fixture(
         body: JSON.stringify(body),
       });
     const body = method === "GET" ? null : request.postDataJSON();
+    if (
+      request.headers()["x-polis-publication-moderation"] !== undefined ||
+      body?.publicationModerationDraftId !== undefined ||
+      body?.publicationModerationCoverAssetId !== undefined
+    ) {
+      moderationOptIns.push(url.pathname);
+    }
     if (body) writes.push({ path: url.pathname, method, body });
     if (url.pathname === "/api/profile/me")
       return reply({
@@ -253,6 +261,7 @@ async function fixture(
   });
   return {
     writes,
+    moderationOptIns,
     uploads,
     errors,
     sourceFetches,
@@ -508,6 +517,7 @@ for (const organization of [false, true]) {
           postReviewPreferences: { aiGeneratedContent: true },
         });
         expect(saved.body.imageUrl).toContain("/test-media/photo.png");
+        expect(f.moderationOptIns).toEqual([]);
         expect(f.errors).toEqual([]);
       });
     },
@@ -694,6 +704,7 @@ test("approving an untouched pending draft publishes its reviewed version withou
   expect(
     f.writes.find((w) => w.path.endsWith("/approve")).body.expectedVersion,
   ).toBe(4);
+  expect(f.moderationOptIns).toEqual([]);
 });
 
 test("saved ordinary video opens in the shared editor and saves a recipe without reupload", async ({

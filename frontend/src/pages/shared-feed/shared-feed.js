@@ -151,6 +151,12 @@ import {
   organizationPostPermissions,
 } from "./scripts/organizationPublishing.js";
 import {
+  publicationFields,
+  publicationHeaders,
+  publicationIntent,
+  publicationNotice,
+} from "./scripts/organizationPublicationModeration.js";
+import {
   organizationMediaEditorSeed,
   organizationMediaEditorRecipe,
   downloadOrganizationMediaSource,
@@ -187,6 +193,8 @@ import {
 
 const runtimeConfig =
   window.__POLIS_WEB_APP__ || window.__POLIS_SHARED_FEED__ || {};
+const publicationModerationClient =
+  runtimeConfig.publicationModerationClient === true;
 const root = document.getElementById("shared-feed-app");
 const restoreTextingSession = createTextingSessionRestorer(() =>
   restoreSharedFeedSession(state.auth.config, { clearOnFailure: false }),
@@ -658,6 +666,7 @@ const ballotChaserPage = createBallotChaser({
 });
 const organizationPublishingPage = createOrganizationPublishingPage({
   request: fetchJson,
+  publicationModerationClient,
   context: currentOrganizationWorkspaceContext,
   changed: scheduleRender,
   navigate: navigateTo,
@@ -10373,6 +10382,7 @@ async function fetchJsonRaw(
     signal,
     keepalive = false,
     beforeDispatch,
+    onResponseStatus,
   } = {},
 ) {
   const baseUrl = getApiBaseUrl();
@@ -10437,6 +10447,7 @@ async function fetchJsonRaw(
     error.payload = payload;
     throw error;
   }
+  onResponseStatus?.(response.status);
   return payload;
 }
 
@@ -40843,9 +40854,12 @@ async function loadProfilePage(userId = "", { refresh = false } = {}) {
       profileState.me = normalizedProfile;
     }
     profileState.current = normalizedProfile;
-    profileState.posts.items = (postsPayload.items || []).map(
-      normalizeFeedItem,
-    );
+    profileState.posts.items = (postsPayload.items || []).map((raw, index) => {
+      const notice = publicationNotice(raw);
+      return notice
+        ? { kind: "publication-hold", notice }
+        : normalizeFeedItem(raw, index);
+    });
     profileState.posts.nextCursor =
       normalizeString(postsPayload.nextCursor || postsPayload.cursor) || null;
     profileState.posts.loaded = true;
@@ -57748,12 +57762,16 @@ function postComposerCoverPayload(composer = state.pages.create) {
 
 async function uploadPostComposerCoverImageIfNeeded(
   composer = state.pages.create,
+  intent = null,
 ) {
   const cover = normalizePostComposerCover(composer);
   if (composer.mediaType !== "video" || cover.source !== "uploaded_image") {
     return;
   }
-  if (cover.renderedUrl || cover.renderedUploadId) {
+  if (
+    (cover.renderedUrl || cover.renderedUploadId) &&
+    (!intent || !cover.imageFile)
+  ) {
     return;
   }
   const file = cover.imageFile;
@@ -57775,8 +57793,10 @@ async function uploadPostComposerCoverImageIfNeeded(
       auth: true,
       method: "POST",
       beforeRequest: composer.assertEditorCurrent,
+      ...publicationHeaders(Boolean(intent)),
       body: {
         type: "image",
+        ...publicationFields(intent),
         fileName: normalizeString(file.name) || "video-cover.jpg",
         fileSize: Number(file.size) || 0,
         contentType: normalizeString(file.type) || "image/jpeg",
@@ -60962,6 +60982,12 @@ async function uploadCoalitionImageFile(target = "start", file) {
 }
 
 function postComposerErrorMessage(error) {
+  if (error?.payload?.error === "publication_moderation_reupload_required")
+    return "Select the media again to publish this post.";
+  if (error?.payload?.error === "publication_moderation_media_processing")
+    return "The video is still processing. Try again shortly.";
+  if (error?.payload?.error?.startsWith?.("publication_moderation_"))
+    return "This post cannot be published right now. Your media is still here.";
   if (error?.status === 401) {
     return "Please sign in to create posts.";
   }
@@ -61053,7 +61079,11 @@ function waitForPostComposerSaveRetry(ms) {
 
 async function preparePostComposerSaveDownload(postId, { attempts = 12 } = {}) {
   const normalizedPostId = normalizeString(postId);
-  if (!normalizedPostId) {
+  const composer = state.pages.create;
+  const current = () =>
+    state.pages.create === composer &&
+    composer.createdPostId === normalizedPostId;
+  if (!normalizedPostId || !current()) {
     return;
   }
   updatePostComposerSaveExport({
@@ -61063,10 +61093,20 @@ async function preparePostComposerSaveDownload(postId, { attempts = 12 } = {}) {
     error: "",
   });
   for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (!current()) return;
     const payload = await fetchJson(
       `/api/posts/${encodeURIComponent(normalizedPostId)}/share-assets/social-video`,
       { auth: true, method: "POST", body: {} },
     );
+    if (!current()) return;
+    const notice = publicationNotice(payload);
+    if (notice) {
+      composer.createdPostId = "";
+      composer.notice = notice;
+      composer.saveExport = createPostComposerSaveExportState();
+      scheduleRender();
+      return;
+    }
     const asset = normalizePostComposerSaveAsset(payload);
     updatePostComposerSaveExport({
       status: asset.status,
@@ -61094,6 +61134,7 @@ async function preparePostComposerSaveDownload(postId, { attempts = 12 } = {}) {
     }
     await waitForPostComposerSaveRetry(asset.retryAfterMs);
   }
+  if (!current()) return;
   updatePostComposerSaveExport({
     status: "queued",
     label: "Still preparing",
@@ -61350,7 +61391,10 @@ async function prepareSavedMediaEditorRecipes(composer) {
         throw new Error("The active account changed. Reopen this draft.");
     };
     composer.stage = `Preparing media ${item.order + 1}`;
-    await uploadPostComposerCoverImageIfNeeded(editing);
+    await uploadPostComposerCoverImageIfNeeded(
+      editing,
+      publicationIntent(composer, publicationModerationClient),
+    );
     if (!savedMediaEditorContextCurrent(composer))
       throw new Error("The active account changed. Reopen this draft.");
     const range = postComposerTrimRange(editing);
@@ -61405,6 +61449,8 @@ function organizationComposerContent(composer, media = {}) {
   }
   if (composer.file && !savedEditor) {
     for (const key of [
+      "publicationModerationDraftId",
+      "publicationModerationCoverAssetId",
       "cfUid",
       "imageKey",
       "imageUrl",
@@ -61594,10 +61640,23 @@ async function submitPostComposer(formData) {
   scheduleRender();
 
   try {
+    const intent = publicationIntent(composer, publicationModerationClient);
+    const capability = publicationHeaders(publicationModerationClient);
+    const assertCurrent = () => {
+      if (
+        intent &&
+        (state.pages.create !== composer ||
+          intent.visibility !== composer.visibility ||
+          composer.file !== file)
+      )
+        throw new Error("The media or audience changed. Review and try again.");
+    };
     const uploadPayload = await fetchJson("/api/uploads/create", {
       auth: true,
       method: "POST",
+      ...capability,
       body: {
+        ...publicationFields(intent),
         type: mediaType,
         fileName,
         fileSize: Number(file.size) || 0,
@@ -61629,7 +61688,7 @@ async function submitPostComposer(formData) {
     let coverPayload = null;
     let coverFrameMs = null;
     if (mediaType === "video") {
-      await uploadPostComposerCoverImageIfNeeded(composer);
+      await uploadPostComposerCoverImageIfNeeded(composer, intent);
       coverPayload = postComposerCoverPayload(composer);
       coverFrameMs = postComposerCoverFrameMs(composer);
     }
@@ -61650,10 +61709,13 @@ async function submitPostComposer(formData) {
         : null;
     composer.stage = "Saving post details";
     scheduleRender();
+    assertCurrent();
+    const publication = publicationFields(intent, coverPayload);
     if (composer.organization) {
       await organizationPublishingPage.saveComposer(
         composer,
         organizationComposerContent(composer, {
+          ...publication,
           cfUid: upload.uid,
           ...(mediaType === "image"
             ? {
@@ -61672,7 +61734,9 @@ async function submitPostComposer(formData) {
     await fetchJson("/api/posts/metadata", {
       auth: true,
       method: "POST",
+      ...capability,
       body: {
+        ...publication,
         postId,
         uid: upload.uid,
         type: mediaType,
@@ -61697,10 +61761,17 @@ async function submitPostComposer(formData) {
     const composerMediaItems = buildComposerMediaItems(upload, mediaType);
     composer.stage = "Publishing post";
     scheduleRender();
+    assertCurrent();
+    let responseStatus;
     const createPayload = await fetchJson("/api/posts", {
       auth: true,
       method: "POST",
+      ...capability,
+      onResponseStatus: (status) => {
+        responseStatus = status;
+      },
       body: {
+        ...publication,
         ...(composerMediaItems.length
           ? { mediaItems: composerMediaItems }
           : {}),
@@ -61717,7 +61788,7 @@ async function submitPostComposer(formData) {
             }),
         postId,
         description,
-        visibility: composer.visibility,
+        visibility: intent?.visibility ?? composer.visibility,
         ...(composer.visibility === "custom" ? { audienceGroupIds } : {}),
         issueIds,
         ...(trimPayload ? { trim: trimPayload } : {}),
@@ -61734,6 +61805,12 @@ async function submitPostComposer(formData) {
           : {}),
       },
     });
+    const notice = publicationNotice(createPayload, responseStatus);
+    if (notice) {
+      composer.notice = notice;
+      showToast(notice);
+      return;
+    }
     composer.createdPostId =
       normalizeString(
         createPayload.postId ||
@@ -61748,7 +61825,13 @@ async function submitPostComposer(formData) {
           : "Post published.";
     showToast(composer.notice);
     if (mediaType === "video" && composer.saveToDevice) {
-      preparePostComposerSaveDownload(composer.createdPostId).catch((error) => {
+      const downloadId = composer.createdPostId;
+      preparePostComposerSaveDownload(downloadId).catch((error) => {
+        if (
+          state.pages.create !== composer ||
+          composer.createdPostId !== downloadId
+        )
+          return;
         updatePostComposerSaveExport({
           status: "failed",
           label: "Save copy failed",
@@ -74351,6 +74434,8 @@ function renderMediaThumbnailGrid(
 
   return `<div class="shared-media-grid${normalizedGridClassName ? ` ${escapeHtml(normalizedGridClassName)}` : ""}">${items
     .map((item) => {
+      if (item.kind === "publication-hold")
+        return `<article class="shared-media-tile"><span role="status">${escapeHtml(item.notice)}</span></article>`;
       const route = normalizeString(getRoute?.(item));
       const mediaUrl = normalizeUrl(getMediaUrl?.(item));
       const overlayText = normalizeString(getOverlayText?.(item));
