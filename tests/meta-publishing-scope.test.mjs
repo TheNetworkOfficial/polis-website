@@ -218,3 +218,153 @@ test("private reading requires the backend capability and remains available to a
   );
   assert.equal(fixture(null, [owned]).readOnlyReaders(), "");
 });
+
+test("Page controls require both the organization role and an explicit per-connection capability", () => {
+  const connection = {
+    provider: "meta",
+    connectionId: "CONN#meta#123",
+    targets: [],
+  };
+  const original =
+    '<article><div class="shared-settings-provider__meta"></div></article>';
+  const social = { canManage: true, connections: [connection] };
+  let scope = org;
+  const api = createMetaPublishingScope({
+    getScope: () => scope,
+    getSocial: () => social,
+    escapeHtml: String,
+  });
+  const content = (raw) =>
+    api.card({ key: "meta" }, api.connection(raw, connection), original);
+  for (const value of [undefined, null, "true", 1, false]) {
+    assert.equal(content({ canManageFacebookPosts: value }), original);
+  }
+  const enabled = { canManageFacebookPosts: true };
+  assert.match(content(enabled), /View Page posts/);
+  scope = { scopeType: "candidate", scopeId: "demo" };
+  assert.match(content(enabled), /View Page posts/);
+  for (const members of [
+    { canManage: false },
+    { canManage: "true" },
+    { loading: true },
+    { error: "connection unavailable" },
+    { actionPendingKey: "refresh" },
+  ]) {
+    Object.assign(social, members);
+    assert.equal(content(enabled), original);
+    Object.assign(social, {
+      canManage: true,
+      error: "",
+      loading: false,
+      actionPendingKey: "",
+    });
+  }
+  scope = null;
+  assert.equal(content(enabled), original);
+});
+
+test("Meta connection explanations and the Instagram summary describe only supported publishing options", () => {
+  const policy = fixture(org, [], true);
+  const [fb, ig, th] = policy.providers(providers);
+  assert.match(
+    fb.description,
+    /lists your Pages, reads Page posts.*create, edit and delete/,
+  );
+  assert.match(
+    ig.description,
+    /professional profile.*photos and Reels.*caption and hashtags/,
+  );
+  assert.match(th.description, /profile and recent posts.*publishes approved/);
+  assert.equal(policy.instagramSummary([{ provider: "threads" }], {}), "");
+  assert.match(
+    policy.instagramSummary([{ provider: "instagram" }], {
+      mediaType: "image",
+    }),
+    /Feed photo/,
+  );
+  assert.match(
+    policy.instagramSummary([{ provider: "instagram" }], {
+      mediaType: "video",
+    }),
+    /Reel shared to feed/,
+  );
+});
+
+test("Page requests check the workspace, user, capability and mounted panel before dispatch and display", async () => {
+  const saved = globalThis.document;
+  globalThis.document = {
+    createElement: () => ({ setAttribute() {}, replaceChildren() {} }),
+  };
+  try {
+    for (const change of [
+      "actor",
+      "scope",
+      "role",
+      "connection",
+      "capability",
+      "panel",
+    ]) {
+      const scope = { ...org, userId: "first" };
+      const page = {
+        provider: "meta",
+        connectionId: "CONN#meta#123",
+        canManageFacebookPosts: true,
+      };
+      const social = { connections: [page], canManage: true };
+      const panel = {
+        isConnected: true,
+        children: [],
+        replaceChildren(...items) {
+          this.children = items;
+        },
+        append(...items) {
+          this.children.push(...items);
+        },
+      };
+      const attrs = { "data-connection-id": page.connectionId };
+      const trigger = {
+        isConnected: true,
+        closest: () => ({ querySelector: () => panel }),
+        setAttribute: (key, value) => {
+          attrs[key] = value;
+        },
+        getAttribute: (key) => attrs[key],
+      };
+      let dispatch, resolve;
+      const api = createMetaPublishingScope({
+        getScope: () => ({ ...scope }),
+        getSocial: () => social,
+        escapeHtml: String,
+        apiBase: () =>
+          "/api/organizations/coalition/example/social/connections",
+        fetchJson: (url, options) => {
+          assert.equal(
+            url,
+            "/api/organizations/coalition/example/social/connections/CONN%23meta%23123/facebook-posts",
+          );
+          assert.equal(options.auth, true);
+          dispatch = options.beforeDispatch;
+          return new Promise((done) => {
+            resolve = done;
+          });
+        },
+      });
+      const request = api.togglePagePosts(trigger);
+      assert.doesNotThrow(dispatch);
+      if (change === "actor") scope.userId = "other";
+      if (change === "scope") scope.scopeId = "other";
+      if (change === "role") social.canManage = false;
+      if (change === "connection") social.connections = [{ ...page }];
+      if (change === "capability") page.canManageFacebookPosts = false;
+      if (change === "panel") panel.isConnected = false;
+      assert.throws(dispatch, /facebook_context_changed/);
+      resolve({ ok: true, posts: [] });
+      await request;
+      assert.deepEqual(panel.children, []);
+      assert.equal(trigger.disabled, false);
+    }
+  } finally {
+    if (saved === undefined) delete globalThis.document;
+    else globalThis.document = saved;
+  }
+});

@@ -71263,6 +71263,7 @@ function renderPostComposerCrosspostPanel(composer) {
         ? '<div class="shared-create-inline-status">No publishing targets are synced yet. Connect or refresh an account to make targets selectable.</div>'
         : ""
     }
+    ${polisMetaPublishingScope.instagramSummary(selectedTargets, composer)}
     ${renderPostComposerYouTubeFields(composer, pending)}
     ${
       !postComposerHasSelectedYouTubeTarget(composer) &&
@@ -120124,13 +120125,6 @@ function renderSettingsTargets(connection) {
   return `<div class="shared-settings-targets">
     ${targets
       .map((target) => {
-        const key = [
-          target.provider,
-          target.connectionId || connection.connectionId,
-          target.targetId,
-        ]
-          .filter(Boolean)
-          .join(":");
         return `<div class="shared-settings-target">
           <span>
             <strong>${escapeHtml(target.label)}</strong>
@@ -120140,7 +120134,6 @@ function renderSettingsTargets(connection) {
                 .join(" - ") || "Publish target",
             )}</small>
           </span>
-          <em title="${escapeHtml(key)}">${escapeHtml(key || target.targetId || "target")}</em>
           ${scope?.scopeType === "coalition" && target.canShowOnPublicProfile ? `<div class="shared-settings-target__public"><button class="shared-feed-chip" type="button" data-action="settings-social-public-target" data-connection-id="${escapeHtml(connection.connectionId)}" data-target-id="${escapeHtml(target.targetId)}" data-visible="${!target.publicProfileVisible}" aria-pressed="${target.publicProfileVisible}"${disabledAttr(!social.canManage || Boolean(social.actionPendingKey))}>${target.publicProfileVisible ? "Shown on public profile" : "Show on public profile"}</button></div>` : ""}
         </div>`;
       })
@@ -120236,7 +120229,7 @@ function renderSettingsProviderCard(provider, selectedConnection) {
     ${
       isConnected
         ? `<div class="shared-settings-provider__meta">
-            <span>${escapeHtml(connection.providerUsername || connection.providerDisplayName || connection.providerUserId || provider.family)}</span>
+            <span>${escapeHtml(connection.providerUsername || connection.providerDisplayName || provider.family)}</span>
             ${connection.updatedAt ? `<span>Updated ${escapeHtml(formatRelativeTime(connection.updatedAt))}</span>` : ""}
           </div>
           ${renderSettingsTargets(connection)}
@@ -133968,6 +133961,10 @@ async function handleRootClick(event) {
 
   if (action === "settings-threads-own-posts") {
     await polisMetaPublishingScope.readOwnPosts(target);
+    return;
+  }
+  if (action === "settings-facebook-page-posts") {
+    await polisMetaPublishingScope.togglePagePosts(target);
     return;
   }
   if (action === "settings-social-refresh") {

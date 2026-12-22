@@ -1,3 +1,5 @@
+import { createFacebookPagePosts } from "./facebookPagePosts.js";
+
 export function createMetaPublishingScope({
   getScope,
   getSocial,
@@ -18,6 +20,15 @@ export function createMetaPublishingScope({
   const disconnectOnly = (connection) =>
     connection?.disconnectOnly === true ||
     (connection?.provider === "threads" && !isOrganization());
+  const facebook = createFacebookPagePosts({
+    getScope,
+    getSocial,
+    isOrganization,
+    apiBase,
+    fetchJson,
+    escapeHtml,
+    checkedUrl,
+  });
 
   const requiresApproval = (provider) =>
     ["meta", "instagram", "threads"].includes(provider);
@@ -88,21 +99,22 @@ export function createMetaPublishingScope({
           return {
             ...item,
             label: "Facebook Pages",
-            description:
-              "Connect with Facebook to publish to a Page you manage.",
+            description: isOrganization()
+              ? "Choose a Page you manage. Polis lists your Pages, reads Page posts published through Polis, and lets authorized publishers create, edit and delete those posts on Facebook."
+              : "Polis lists your Facebook Pages, reads Page details and publishes posts to the Page you choose.",
           };
         if (item.key === "instagram")
           return {
             ...item,
             label: "Instagram",
             description:
-              "Sign in directly with Instagram to connect a professional account.",
+              "Sign in directly with Instagram. Polis reads your professional profile and publishes photos and Reels with your caption and hashtags.",
           };
         if (item.key === "threads")
           return {
             ...item,
             description:
-              "Connect a Threads profile for organization publishing.",
+              "Polis reads your Threads profile and recent posts, and publishes approved organization posts. Only you can view your recent Threads posts here.",
           };
         return item;
       });
@@ -112,6 +124,7 @@ export function createMetaPublishingScope({
     return {
       ...item,
       disconnectOnly: raw.disconnectOnly === true,
+      canManageFacebookPosts: raw.canManageFacebookPosts === true,
       canViewOwnThreadsPosts: raw.canViewOwnThreadsPosts === true,
       targets: raw.disconnectOnly
         ? []
@@ -148,23 +161,58 @@ export function createMetaPublishingScope({
     return null;
   }
 
+  function instagramSummary(selectedTargets, composer) {
+    if (!selectedTargets.some((target) => target.provider === "instagram"))
+      return "";
+    const format =
+      composer.mediaType === "video" ? "Reel shared to feed" : "Feed photo";
+    return `<div class="shared-create-inline-status"><strong>Instagram · ${format}</strong> · Your caption and hashtags go with this post. Use Hashtag in the caption editor to add one.</div>`;
+  }
+
   function card(provider, item, original) {
+    const disclosure = provider.description
+      ? `<p>${escapeHtml(provider.description)}</p>`
+      : "";
     if (!item && !canStartNew(provider.key)) {
-      return `<article class="shared-settings-provider"><div class="shared-settings-provider__top"><div><h3>${escapeHtml(provider.label)}</h3><p>${escapeHtml(provider.description)}</p></div><span class="shared-settings-status">${pendingStatus.label}</span></div><p>${pendingStatus.detail}</p></article>`;
+      return `<article class="shared-settings-provider"><div class="shared-settings-panel__header"><h3>${escapeHtml(provider.label)}</h3><span class="shared-settings-status">${pendingStatus.label}</span></div>${disclosure}<p>${pendingStatus.detail}</p></article>`;
+    }
+    if (!item && requiresApproval(provider.key)) {
+      // Use the full card width for the permission explanation before sign-in.
+      const controls = '<label class="shared-settings-toggle">';
+      return original.includes(controls)
+        ? original
+            .replace(disclosure, "")
+            .replace(controls, () => disclosure + controls)
+        : original;
     }
     if (item && disconnectOnly(item)) {
       return `<article class="shared-settings-provider"><div class="shared-settings-provider__top"><div><h3>${escapeHtml(provider.label)}</h3><p>${escapeHtml(item.accountLabel)}</p></div></div>
         <p>Threads publishing is available in organization workspaces. You can disconnect this personal account here.</p>
         <button class="shared-feed-chip" type="button" data-action="settings-social-disconnect" data-connection-id="${escapeHtml(item.connectionId)}">Disconnect</button></article>`;
     }
+    if (!item || !requiresApproval(item.provider)) return original;
+    const manager = getSocial().canManage === true;
+    let details = "";
     if (
-      !getSocial().canManage ||
-      !isOrganization() ||
-      !item?.canViewOwnThreadsPosts ||
-      item.provider !== "threads"
-    )
-      return original;
-    return original.replace("</article>", reader(item) + "</article>");
+      item.provider === "instagram" &&
+      (!isOrganization() || manager) &&
+      /^\d+$/.test(item.providerUserId || "")
+    ) {
+      details = `<span>Instagram account ID · ${escapeHtml(item.providerUserId)}</span>`;
+    }
+    const actions =
+      item.provider === "meta"
+        ? facebook.reader(item)
+        : manager &&
+            isOrganization() &&
+            item.provider === "threads" &&
+            item.canViewOwnThreadsPosts
+          ? reader(item)
+          : "";
+    const heading = '<div class="shared-settings-provider__meta">';
+    return original
+      .replace(heading, () => disclosure + heading + details)
+      .replace("</article>", () => actions + "</article>");
   }
 
   function reader(item) {
@@ -327,5 +375,7 @@ export function createMetaPublishingScope({
     card,
     readOnlyReaders,
     readOwnPosts,
+    togglePagePosts: facebook.toggle,
+    instagramSummary,
   };
 }
