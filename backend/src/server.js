@@ -44,6 +44,8 @@ const frontendRouteRewrites = [
   [/^\/social-return(?:\/.*)?$/u, "social-return/index.html"],
   [/^\/oauth\/complete(?:\/.*)?$/u, "oauth/complete/index.html"],
   [/^\/calendar-return(?:\/.*)?$/u, "calendar-return/index.html"],
+  [/^\/event-ticket-return\/?$/u, "event-ticket-return/index.html"],
+  [/^\/plans-and-billing\/?$/u, "plans-and-billing/index.html"],
   [
     /^\/text-banking\/(?:billing(?:\/success)?|registration-payment(?:\/success)?)\/?$/u,
     "text-banking/index.html",
@@ -64,6 +66,7 @@ const frontendRouteRewrites = [
   [/^\/cta-invite(?:\/.*)?$/u, "cta-invite/index.html"],
   [/^\/petitions(?:\/.*)?$/u, "petitions/index.html"],
   [/^\/election-day(?:\/.*)?$/u, "election-day/index.html"],
+  [/^\/voter-guide\/?$/u, "voter-guide/index.html"],
   [/^\/feed(?:\/.*)?$/u, "feed/index.html"],
   [/^\/posts(?:\/.*)?$/u, "posts/index.html"],
   [/^\/create(?:\/.*)?$/u, "create/index.html"],
@@ -308,5 +311,6 @@ function mountFrontendRoutes(app) {
   }
 
   const PORT = process.env.PORT || 3000;
-  app.listen(PORT, () => console.log(`Server listening on port ${PORT}`));
+  const listener = process.env.POLIS_LISTEN_HOST ? { port: Number(PORT), host: process.env.POLIS_LISTEN_HOST } : PORT;
+  app.listen(listener, () => console.log(`Server listening on port ${PORT}`));
 })();

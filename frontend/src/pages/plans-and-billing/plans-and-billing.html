@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="referrer" content="no-referrer" />
+    <!-- POLIS_COMMERCE_CSP -->
+    <title>Plans and billing | Polis</title>
+  </head>
+  <body>
+    <main class="plans" aria-labelledby="plan-title">
+      <header class="plans__header">
+        <a id="plan-back" href="/feed" aria-label="Back to Polis">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m12 19-7-7 7-7M5 12h14" />
+          </svg>
+        </a>
+        <h1 id="plan-title">Plans and billing</h1>
+      </header>
+      <div class="plans__body">
+        <section class="plans__summary" id="plan-summary" hidden>
+          <span class="plans__icon" aria-hidden="true" id="plan-icon">◇</span>
+          <div>
+            <p class="plans__provider" id="plan-provider" hidden>
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="4" y="11" width="16" height="10" rx="2" />
+                <path d="M8 11V8a4 4 0 1 1 8 0v3" />
+              </svg>
+              Stripe Checkout
+            </p>
+            <h2 id="plan-name">Personal Premium</h2>
+            <p class="plans__detail" id="plan-account" hidden></p>
+            <p class="plans__price">
+              <strong id="plan-price"></strong><span id="plan-period"></span>
+            </p>
+            <p class="plans__detail" id="plan-terms" hidden></p>
+            <p class="plans__detail" id="plan-credits" hidden></p>
+          </div>
+        </section>
+        <p id="plan-status" role="status">Loading…</p>
+        <section class="plans__authorization" id="plan-compatibility" aria-label="App version required" hidden>
+          <p class="plans__detail" id="plan-compatibility-description">
+            Scheduling Polis posts and changing branding require Polis 1.0.6 (build 2204) or a compatible later build.
+            Build 2204 is privately distributed for testing. If you haven’t installed a compatible build,
+            wait for the app store update before subscribing.
+          </p>
+          <label class="plans__consent">
+            <input type="checkbox" id="plan-compatible" aria-describedby="plan-compatibility-description" />
+            <span>I already have Polis 1.0.6 (build 2204) or a compatible later build installed.</span>
+          </label>
+        </section>
+        <section
+          class="plans__success"
+          id="plan-authorized"
+          role="status"
+          hidden
+        >
+          <span aria-hidden="true"><i>✓</i></span>
+          <h2>Daily charges authorized</h2>
+          <p>No charge today.</p>
+        </section>
+        <section class="plans__authorization" id="plan-authorization" hidden>
+          <div class="plans__payer">
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path
+                d="M19 7V5H5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h14v-4m0-5V9H5a2 2 0 0 1 0-4"
+              />
+              <path d="M18 11h3v5h-3a2.5 2.5 0 0 1 0-5Z" />
+            </svg>
+            <div>
+              <h2>Payer</h2>
+              <p class="plans__detail" id="plan-payer"></p>
+            </div>
+          </div>
+          <p class="plans__detail" id="plan-charge-terms">
+            No charge today. We charge daily for delivered spend, up to your
+            cap.
+          </p>
+          <p class="plans__detail" id="plan-rate" hidden></p>
+          <label class="plans__consent">
+            <input type="checkbox" id="plan-consent" />
+            <span>Allow daily charges to this card</span>
+          </label>
+        </section>
+        <section class="plans__payment" id="plan-payment" hidden>
+          <h2 id="plan-payment-title" hidden>Payment method</h2>
+          <div
+            id="plan-checkout"
+            aria-label="Stripe Checkout"
+            tabindex="-1"
+          ></div>
+        </section>
+        <a id="plan-sign-in" class="plans__button" href="/feed" hidden
+          >Sign in to Polis</a
+        >
+      </div>
+      <footer class="plans__actions" id="plan-actions" hidden>
+        <button type="button" class="plans__button" id="plan-primary" hidden>
+          <svg
+            id="plan-primary-lock"
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+            hidden
+          >
+            <rect x="4" y="11" width="16" height="10" rx="2" />
+            <path d="M8 11V8a4 4 0 1 1 8 0v3" />
+          </svg>
+          <span id="plan-primary-label"></span>
+        </button>
+        <button
+          type="button"
+          class="plans__button plans__secondary"
+          id="plan-cancel"
+          hidden
+        >
+          Back
+        </button>
+        <a class="plans__button" id="plan-app" hidden>Open Polis</a>
+      </footer>
+    </main>
+  </body>
+</html>

@@ -97,12 +97,20 @@ export function renderTextingQueue(s, r, needsReview, outcomes, compact) {
           ? "Not sent"
           : block?.title || "";
     if (compact && docked) {
+      const assignmentExpired = item.state === "lease_expired";
+      const subtitle = assignmentExpired
+        ? "Recipient assignment expired"
+        : status ||
+          (expired ? "Preview expired" : p.contactPhone || "Next recipient");
+      const guidance = assignmentExpired
+        ? '<p class="pt-muted" role="status">This unsent recipient needs provider release before reassignment.</p>'
+        : "";
       const heldPreview =
         review ||
         block ||
         expired ||
         failed ||
-        item.state === "lease_expired" ||
+        assignmentExpired ||
         item.sendError;
       return `<article class="pt-texting-recipient${heldPreview ? " pt-texting-recipient--held" : ""}" data-texting-recipient="${e(item.itemId)}"><div class="pt-compact-message-head"><div class="pt-compact-avatar" aria-hidden="true">${e(
         recipient
@@ -110,7 +118,7 @@ export function renderTextingQueue(s, r, needsReview, outcomes, compact) {
           .slice(0, 2)
           .map((part) => part[0])
           .join(""),
-      )}</div><div><strong>${e(recipient)}</strong><small>${e(status || (expired ? "Preview expired" : p.contactPhone || "Next recipient"))}</small></div></div>${preview(item)}${!heldPreview && !pending && queueCanSkip(item) ? `<div class="pt-texting-row-tools">${control("queue-skip", "Skip recipient", { secondary: true, disabled: mutationDisabled || !r.can("manualQueue") || !c.canFetchQueue })}</div>` : ""}</article>`;
+      )}</div><div><strong>${e(recipient)}</strong><small>${e(subtitle)}</small></div></div>${guidance}${preview(item)}${!heldPreview && !pending && queueCanSkip(item) ? `<div class="pt-texting-row-tools">${control("queue-skip", "Skip recipient", { secondary: true, disabled: mutationDisabled || !r.can("manualQueue") || !c.canFetchQueue })}</div>` : ""}</article>`;
     }
     return `<article class="pt-texting-recipient${attempted(item) ? " pt-texting-recipient--held" : ""}" data-texting-recipient="${e(item.itemId)}"><div class="pt-texting-recipient-head"><div class="pt-texting-person"><strong>${e(recipient)}</strong>${p.contactDisplayName ? `<span class="pt-muted">${e(p.contactPhone)}</span>` : ""}${status ? `<span class="pt-tag">${e(status)}</span>` : ""}</div>${docked || item.state === "lease_expired" || c.queueRecoveryRequired ? "" : control("queue-confirm", pending === "sending" ? "Sending…" : "Send", { disabled: disabled || review || !queueCanConfirm(item, r.workspace(), r.billing(), queueMediaReady(s, item)) }).replace("<button ", `<button aria-label="${e(`Send to ${recipient}`)}" `)}</div>${compact || !shared || attempted(item) ? preview(item) : ""}${review && !pending && !item.sendError ? notice("Delivery needs review", "Do not send again. You can continue with other ready recipients.") : ""}${block && !review && !pending ? notice(block.title, block.text) + (block.canRecheck ? control("queue-recheck", "Check recipient again", { secondary: true, disabled: mutationDisabled || !r.can("manualQueue") || !c.canFetchQueue }) : "") : ""}${item.sendError && !pending ? `<div class="pt-notice" role="alert"><strong>${review ? "Delivery needs review" : "Not sent"}</strong><p>${e(item.sendError.message)}</p><small>Error code: ${e(customerText(item.sendError.code))}</small></div>` : ""}${reasons(item.blockedReasons)}${item.state === "lease_expired" ? notice("Recipient assignment expired", "This unsent recipient needs provider release before reassignment.") : expired ? notice("Preview expired", "Refresh these message previews, then review them before sending.") + (queueCanRefreshPreview(item) && !review && !pending ? control(r.can("queueItemRecovery") ? "queue-refresh-content" : "queue-refresh-preview", "Refresh message previews", { secondary: true, disabled: mutationDisabled }) : "") : ""}${failed && !item.sendError ? notice("Message was not accepted", "No resend was authorized. This recipient remains visible for review.") : ""}<div class="pt-texting-row-tools">${r.can("manageBilling") && price !== null ? `<span class="pt-muted">${p.attachmentUrl || p.mediaId ? "MMS" : "SMS"} · ${rateMoney(price)}</span>` : ""}${!pending && !review && queueCanSkip(item) ? control("queue-skip", "Skip recipient", { secondary: true, disabled: mutationDisabled || !r.can("manualQueue") || !c.canFetchQueue }) : ""}${!expired && !review && !pending && r.can("queueItemRecovery") && queueCanRefreshContent(item) ? control("queue-refresh-content", "Refresh preview", { secondary: true, disabled: mutationDisabled }) : ""}${review && !pending && item.state === "awaiting_confirmation" && r.can("queueItemRecovery") ? control("queue-recover-preview", "Check unsent preview", { secondary: true, disabled: mutationDisabled }) : ""}${failed && item.stream === "opt_in" && r.can("optionalRetryPreview") ? control("queue-retry-preview", "Prepare another attempt", { secondary: true, disabled: mutationDisabled }) : ""}${failed ? control("queue-next", "Continue to next recipient", { secondary: true, disabled: mutationDisabled }) : ""}${outcomes?.trigger({ campaignId: c.campaignId, itemId: item.itemId }) || ""}</div></article>`;
   };

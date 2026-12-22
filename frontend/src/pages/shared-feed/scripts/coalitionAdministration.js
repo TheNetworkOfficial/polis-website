@@ -4,6 +4,7 @@ import {
   adminEscape as esc,
   adminUrl,
   adminProfile,
+  adminPublicProfile,
   adminPermissions,
   adminProfileErrors,
   adminProfilePayload,
@@ -60,7 +61,7 @@ export function createCoalitionAdministration({
     errors: {},
     message: "",
     lastSaved: "",
-    details: { pac: false, social: false },
+    details: { pac: false, social: false, publicSocial: false },
     uncertainties: { profile: null, outreach: null },
     conflicts: { profile: false, outreach: false },
     writeIntent: null,
@@ -111,6 +112,24 @@ export function createCoalitionAdministration({
     return `<section class="panel ${extra}"><div class="panel-header"><div><h2>${title}</h2><p>${subtitle}</p></div></div><div class="panel-body">${body}</div></section>`;
   }
 
+  function publicProfileField(key, label, disabled) {
+    const social = key.startsWith("socials.");
+    const fieldKey = social ? key.slice("socials.".length) : key;
+    const overrides = social
+      ? state.profile.publicProfile.socials
+      : state.profile.publicProfile;
+    const inherited = overrides[fieldKey] === null;
+    const effective = adminPublicProfile(state.profile);
+    const value = social ? effective.socials[fieldKey] : effective[fieldKey];
+    const name = `publicProfile.${key}`;
+    const inputDisabled = disabled || inherited;
+    const control =
+      key === "description"
+        ? `<textarea name="${name}" rows="3" ${inputDisabled ? "disabled" : ""}>${esc(value)}</textarea>`
+        : `<input name="${name}" type="${key === "displayName" ? "text" : "url"}" value="${esc(value)}" ${inputDisabled ? "disabled" : ""} />`;
+    return `<div class="field${key === "description" ? " wide" : ""}"><label class="field"><span>${label}</span>${control}${fieldError(name)}</label><label class="toggle-row"><input type="checkbox" data-public-profile-inherit="${key}" ${inherited ? "checked" : ""} ${disabled ? "disabled" : ""} /><span>Use organization ${label.toLowerCase()}</span></label></div>`;
+  }
+
   function renderProfile() {
     const pac = state.profile.pacAssociated;
     const disabled =
@@ -130,7 +149,25 @@ export function createCoalitionAdministration({
         }),
       )
       .join("")}</div></details></div>`;
-    return `${!canProfile() ? '<div class="read-only-banner">' + icon("lock") + "<span>You can view organization details. An administrator or profile editor can make changes.</span></div>" : ""}${state.condition === "empty" ? '<p class="form-hint">Start with your organization’s name, image and contact details.</p>' : ""}${renderNotice()}<form id="profile-form" class="admin-profile-grid" novalidate>${panel("Organization", "How your organization appears across Polis.", organization)}${panel("Contact & links", "How people can reach your organization.", contact)}</form>`;
+    const publicFields = `${button(icon("upload") + " Upload public image", "choose-public-image", false, disabled ? "disabled" : "")}<input type="file" id="public-profile-image" accept="image/jpeg,image/png,image/webp" hidden ${disabled ? "disabled" : ""} /><div class="form-grid">${[
+      ["displayName", "Name"],
+      ["description", "Description"],
+      ["imageUrl", "Image"],
+      ["website", "Website"],
+    ]
+      .map(([key, label]) => publicProfileField(key, label, disabled))
+      .join(
+        "",
+      )}<details class="social-details public-social-details wide" ${Object.keys(state.errors).some((key) => key.startsWith("publicProfile.socials.")) ? "open" : ""}><summary>Public social links<span>${Object.keys(socialLabels).length} platforms</span></summary><div class="details-body form-grid">${Object.entries(
+      socialLabels,
+    )
+      .map(([key, label]) =>
+        publicProfileField(`socials.${key}`, label, disabled),
+      )
+      .join(
+        "",
+      )}</div></details></div><p class="field-hint">Clear a custom description, website or social link to hide it from the public profile.</p>${button("Use all organization defaults", "public-profile-reset", false, disabled ? "disabled" : "")}`;
+    return `${!canProfile() ? '<div class="read-only-banner">' + icon("lock") + "<span>You can view organization details. An administrator or profile editor can make changes.</span></div>" : ""}${state.condition === "empty" ? '<p class="form-hint">Start with your organization’s name, image and contact details.</p>' : ""}${renderNotice()}<form id="profile-form" class="admin-profile-grid" novalidate>${panel("Organization", "Organization identity and administrative details.", organization)}${panel("Contact & links", "Organization contact details and default public links.", contact)}${panel("Public profile", "Uses organization details by default. Choose which fields to customize for people viewing posts.", publicFields, "full-width")}</form>`;
   }
   function interpolate(value) {
     return String(value)
@@ -157,17 +194,20 @@ export function createCoalitionAdministration({
   }
 
   function previewProfile() {
-    const p = state.profile;
+    const p = adminPublicProfile(state.profile);
     openDialog(
       "Profile preview",
-      `<div class="public-profile-preview"><div class="profile-preview-image"><img src="${esc(imageSource(p.imageUrl))}" alt="Organization image" /></div><span class="eyebrow">${p.coalitionType === "constitutional" ? "Constitutional" : "Simple"} organization</span><h3>${esc(p.name || "Organization name")}</h3><p>${esc(p.description || "Your description will appear here.")}</p><dl class="profile-contact-preview"><div><dt>Primary contact</dt><dd>${esc(p.primaryContactName || "Not added")}</dd></div><div><dt>Email</dt><dd>${esc(p.email || "Not added")}</dd></div><div><dt>Phone</dt><dd>${esc(p.phone || "Not added")}</dd></div>${p.website ? `<div><dt>Website</dt><dd>${esc(p.website)}</dd></div>` : ""}</dl>${
-        Object.entries(socialLabels).some(([key]) => p[key])
+      `<div class="public-profile-preview"><div class="profile-preview-image"><img src="${esc(imageSource(p.imageUrl))}" alt="Public profile image" /></div><span class="eyebrow">Coalition</span><h3>${esc(p.displayName || "Organization name")}</h3>${p.description ? `<p>${esc(p.description)}</p>` : ""}${p.website ? `<p><a href="${esc(adminUrl(p.website))}" target="_blank" rel="noopener noreferrer">Website</a></p>` : ""}${
+        Object.entries(socialLabels).some(([key]) => p.socials[key])
           ? `<div class="preview-socials">${Object.entries(socialLabels)
-              .filter(([key]) => p[key])
-              .map(([, label]) => `<span>${label}</span>`)
+              .filter(([key]) => adminUrl(p.socials[key]))
+              .map(
+                ([key, label]) =>
+                  `<a href="${esc(adminUrl(p.socials[key]))}" target="_blank" rel="noopener noreferrer">${label}</a>`,
+              )
               .join("")}</div>`
           : ""
-      }<p class="field-hint">Showing your current profile draft.</p></div>`,
+      }<p class="field-hint">Showing your current public profile draft.</p></div>`,
     );
   }
 
@@ -594,6 +634,8 @@ export function createCoalitionAdministration({
       if (q(".pac-details")) state.details.pac = q(".pac-details").open;
       if (q(".social-details"))
         state.details.social = q(".social-details").open;
+      if (q(".public-social-details"))
+        state.details.publicSocial = q(".public-social-details").open;
     }
     const focused = host.contains(document.activeElement)
       ? document.activeElement
@@ -669,6 +711,12 @@ export function createCoalitionAdministration({
       q(".social-details").open =
         state.details.social ||
         Object.keys(state.errors).some((key) => key in socialLabels);
+    if (q(".public-social-details"))
+      q(".public-social-details").open =
+        state.details.publicSocial ||
+        Object.keys(state.errors).some((key) =>
+          key.startsWith("publicProfile.socials."),
+        );
     updateSaveStatus();
     if (snapshot) {
       const field = Array.from(
@@ -999,7 +1047,7 @@ export function createCoalitionAdministration({
       );
     else void reload();
   }
-  async function chooseImage(file) {
+  async function chooseImage(file, publicImage = false) {
     if (!canProfile() || busy() || state.uncertainties.profile || !file) return;
     if (
       !["image/jpeg", "image/png", "image/webp"].includes(file.type) ||
@@ -1055,8 +1103,10 @@ export function createCoalitionAdministration({
       guard(ticket, "profile");
       if (!response.ok)
         throw new Error(`Image upload failed (${response.status}). Try again.`);
-      state.profile.imageUrl = upload.deliveryUrl;
-      delete state.errors.imageUrl;
+      if (publicImage)
+        state.profile.publicProfile.imageUrl = upload.deliveryUrl;
+      else state.profile.imageUrl = upload.deliveryUrl;
+      delete state.errors[publicImage ? "publicProfile.imageUrl" : "imageUrl"];
       toast("Image uploaded. Save the profile to apply it.");
     } catch (error) {
       if (!error.stale && ticket === generation)
@@ -1077,21 +1127,71 @@ export function createCoalitionAdministration({
     if (!host?.contains(event.target) || !eventCurrent()) return;
     const field = event.target;
     if (
+      field.dataset.publicProfileInherit &&
+      field.closest("#profile-form") &&
+      canProfile() &&
+      !busy() &&
+      !currentUncertain()
+    ) {
+      const key = field.dataset.publicProfileInherit;
+      const defaults = adminPublicProfile({
+        ...state.profile,
+        publicProfile: {},
+      });
+      const social = key.startsWith("socials.");
+      const fieldKey = social ? key.slice("socials.".length) : key;
+      const target = social
+        ? state.profile.publicProfile.socials
+        : state.profile.publicProfile;
+      target[fieldKey] = field.checked
+        ? null
+        : social
+          ? defaults.socials[fieldKey]
+          : defaults[fieldKey];
+      delete state.errors[`publicProfile.${key}`];
+      render();
+      return;
+    }
+    if (
       field.closest("#profile-form") &&
       field.name &&
       canProfile() &&
       !busy() &&
       !currentUncertain()
     ) {
-      state.profile[field.name] =
-        field.type === "checkbox" ? field.checked : field.value;
+      if (field.name.startsWith("publicProfile.socials.")) {
+        state.profile.publicProfile.socials[
+          field.name.slice("publicProfile.socials.".length)
+        ] = field.value;
+      } else if (field.name.startsWith("publicProfile.")) {
+        state.profile.publicProfile[field.name.slice("publicProfile.".length)] =
+          field.value;
+      } else {
+        state.profile[field.name] =
+          field.type === "checkbox" ? field.checked : field.value;
+      }
       delete state.errors[field.name];
       field.removeAttribute("aria-invalid");
-      q(`#error-${field.name}`)?.remove();
+      q(`[id="error-${field.name}"]`)?.remove();
       if (field.name === "pacAssociated") {
         q("[data-pac-field]").hidden = !field.checked;
         q('[name="fecNumber"]').required = field.checked;
         if (field.checked) q('[name="fecNumber"]').focus();
+      }
+      const effective = adminPublicProfile(state.profile);
+      for (const key of [
+        "displayName",
+        "description",
+        "imageUrl",
+        "website",
+        ...Object.keys(socialLabels).map((key) => `socials.${key}`),
+      ]) {
+        const inherited = q(`[data-public-profile-inherit="${key}"]`);
+        const input = q(`[name="publicProfile.${key}"]`);
+        if (inherited?.checked && input)
+          input.value = key.startsWith("socials.")
+            ? effective.socials[key.slice(8)]
+            : effective[key];
       }
       updateSaveStatus();
     }
@@ -1128,8 +1228,25 @@ export function createCoalitionAdministration({
       render();
       q(`[data-channel="${state.channel}"]`)?.focus();
     } else if (action === "save") void saveCurrent();
-    else if (action === "preview-profile" && state.loaded) previewProfile();
-    else if (action === "choose-image" && canProfile() && !busy()) {
+    else if (
+      action === "public-profile-reset" &&
+      canProfile() &&
+      !busy() &&
+      !currentUncertain()
+    ) {
+      state.profile.publicProfile = adminProfile().publicProfile;
+      state.errors = Object.fromEntries(
+        Object.entries(state.errors).filter(
+          ([key]) => !key.startsWith("publicProfile."),
+        ),
+      );
+      render();
+    } else if (action === "preview-profile" && state.loaded) previewProfile();
+    else if (action === "choose-public-image" && canProfile() && !busy()) {
+      const file = q("#public-profile-image");
+      file.value = "";
+      file.click();
+    } else if (action === "choose-image" && canProfile() && !busy()) {
       const file = q("#organization-image");
       file.value = "";
       file.click();
@@ -1154,9 +1271,12 @@ export function createCoalitionAdministration({
     if (
       host?.contains(event.target) &&
       eventCurrent() &&
-      event.target.id === "organization-image"
+      ["organization-image", "public-profile-image"].includes(event.target.id)
     )
-      void chooseImage(event.target.files?.[0]);
+      void chooseImage(
+        event.target.files?.[0],
+        event.target.id === "public-profile-image",
+      );
   }
   function onSubmit(event) {
     if (!host?.contains(event.target)) return;

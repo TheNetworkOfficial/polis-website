@@ -1026,6 +1026,8 @@ const sharedAppRouteRewrites = [
 ].map(([from, to]) => ({ from, to }));
 
 const publicPageRouteRewrites = [
+  [/^\/event-ticket-return\/?$/u, "/event-ticket-return/index.html"],
+  [/^\/plans-and-billing\/?$/u, "/plans-and-billing/index.html"],
   [/^\/header\/?$/u, "/header.html"],
   [/^\/footer\/?$/u, "/footer.html"],
   [/^\/features\/?$/u, "/features.html"],
@@ -1043,6 +1045,42 @@ const publicPageRouteRewrites = [
   [/^\/child-safety\/?$/u, "/child-safety.html"],
   [/^\/delete-account\/?$/u, "/delete-account.html"],
 ].map(([from, to]) => ({ from, to }));
+
+const commerceReview = process.env.POLIS_COMMERCE_REVIEW === "true";
+const retailDigital = process.env.POLIS_RETAIL_DIGITAL_WEB === "true";
+const retailApiBase = (process.env.POLIS_RETAIL_DIGITAL_API_BASE_URL || "https://api.polisapp.io/prod").replace(/\/$/u, "");
+if (retailDigital && (commerceReview || retailApiBase !== "https://api.polisapp.io/prod")) {
+  throw new Error("Retail digital billing requires the production API and a dedicated website build");
+}
+const commerceRegion = process.env.COGNITO_REGION || "us-west-2";
+const commerceIdentityOrigin = /^[a-z]{2}(?:-[a-z]+)+-\d$/u.test(commerceRegion)
+  ? `https://cognito-idp.${commerceRegion}.amazonaws.com`
+  : "";
+let commerceApiOrigin;
+try {
+  commerceApiOrigin = new URL(webAppApiBaseUrl).origin;
+} catch {
+  commerceApiOrigin = "";
+}
+const commerceCsp = commerceReview || retailDigital
+  ? [
+      "default-src 'self'",
+      "base-uri 'none'",
+      "object-src 'none'",
+      "form-action 'none'",
+      "script-src 'self' https://js.stripe.com",
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+      "font-src 'self' https://fonts.gstatic.com",
+      "img-src 'self' data: https://*.stripe.com",
+      "frame-src https://js.stripe.com https://hooks.stripe.com https://checkout.stripe.com",
+      [
+        "connect-src 'self'",
+        retailDigital ? new URL(retailApiBase).origin : commerceApiOrigin,
+        commerceIdentityOrigin,
+        "https://api.stripe.com https://checkout.stripe.com https://m.stripe.com https://m.stripe.network https://r.stripe.com",
+      ].filter(Boolean).join(" "),
+    ].join("; ")
+  : "";
 
 const deleteAccountDefineEnv = {
   "process.env.POLIS_TERRITORY_DEVELOPMENT_ENABLED": JSON.stringify(
@@ -1075,6 +1113,16 @@ const deleteAccountDefineEnv = {
     process.env.CTA_APP_DEEP_LINK_BASE_URL || "",
   ),
   __POLIS_FILES_API_BASE_URL__: JSON.stringify(webAppApiBaseUrl),
+  __POLIS_CIVIC_API_BASE_URL__: JSON.stringify(webAppApiBaseUrl),
+  __POLIS_COMMERCE_REVIEW__: JSON.stringify(commerceReview),
+  __POLIS_RETAIL_DIGITAL_WEB__: JSON.stringify(retailDigital),
+  __POLIS_RETAIL_DIGITAL_API_BASE_URL__: JSON.stringify(retailApiBase),
+  __TICKET_APP_URL_SCHEME__: JSON.stringify(
+    process.env.MOBILE_APP_URL_SCHEME ||
+      process.env.APP_URL_SCHEME ||
+      process.env.STRIPE_RETURN_URL_SCHEME ||
+      "myapp",
+  ),
 };
 
 module.exports = {
@@ -1096,7 +1144,10 @@ module.exports = {
     childSafety: "./src/pages/child-safety/child-safety.js",
     deleteAccount: "./src/pages/delete-account/delete-account.js",
     textBankingReturn: "./src/pages/text-banking-return/text-banking-return.js",
+    eventTicketReturn: "./src/pages/event-ticket-return/event-ticket-return.js",
+    plansAndBilling: "./src/pages/plans-and-billing/plans-and-billing.js",
     files: "./src/pages/files/files.js",
+    "voter-guide": "./src/pages/voter-guide/voter-guide.js",
     "shared-feed": "./src/pages/shared-feed/shared-feed.js",
     notFound: "./src/pages/404/404.js",
   },
@@ -1124,7 +1175,7 @@ module.exports = {
         },
       },
       {
-        test: /\.(png|jpg|gif|mp4|pdf|woff2)$/,
+        test: /\.(png|jpg|gif|webp|mp4|pdf|woff2)$/,
         type: "asset/resource",
         generator: {
           filename: "assets/[name][ext]",
@@ -1148,6 +1199,12 @@ module.exports = {
     ],
   },
   plugins: [
+    new HtmlWebpackPlugin({
+      template: "./src/pages/voter-guide/voter-guide.html",
+      filename: "voter-guide/index.html",
+      chunks: ["voter-guide"],
+      favicon: "./src/assets/images/polis/Polis.png",
+    }),
     new CleanWebpackPlugin(),
     new StaticTextAssetPlugin({
       sourcePath: path.resolve(__dirname, "src/_redirects"),
@@ -1279,6 +1336,34 @@ module.exports = {
       template: "./src/pages/text-banking-return/text-banking-return.html",
       filename: "text-banking/index.html",
       chunks: ["textBankingReturn"],
+      publicPath: "/",
+      favicon: "./src/assets/images/polis/Polis.png",
+    }),
+    new HtmlWebpackPlugin({
+      template: "./src/pages/event-ticket-return/event-ticket-return.html",
+      filename: "event-ticket-return/index.html",
+      chunks: ["eventTicketReturn"],
+      publicPath: "/",
+      favicon: "./src/assets/images/polis/Polis.png",
+    }),
+    new HtmlWebpackPlugin({
+      templateContent: () =>
+        fs
+          .readFileSync(
+            path.join(
+              __dirname,
+              "src/pages/plans-and-billing/plans-and-billing.html",
+            ),
+            "utf8",
+          )
+          .replace(
+            "<!-- POLIS_COMMERCE_CSP -->",
+            commerceCsp
+              ? `<meta http-equiv="Content-Security-Policy" content="${commerceCsp}" />`
+              : "",
+          ),
+      filename: "plans-and-billing/index.html",
+      chunks: ["plansAndBilling"],
       publicPath: "/",
       favicon: "./src/assets/images/polis/Polis.png",
     }),

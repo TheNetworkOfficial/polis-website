@@ -175,6 +175,18 @@ test("malformed legal and political registration details never submit", () => {
     );
 });
 
+test("organization signup keeps X and YouTube default public links", () => {
+  const body = organizationSignupPayload(
+    fields({
+      "social:x": "https://x.com/community",
+      "social:youtube": "https://youtube.com/@community",
+    }),
+  );
+  assert.equal(body.socials.x, "https://x.com/community");
+  assert.equal(body.socials.youtube, "https://youtube.com/@community");
+  assert.equal(validateOrganizationSignup(body), "");
+});
+
 test("missing token and unvalidated direct submissions issue no API calls", async () => {
   const h = fixture();
   await h.page.load();
@@ -534,12 +546,12 @@ test("canonical/legacy route, auth hydration and public entrypoint source contra
     source,
     /data-route="\/coalitions\/start"|label: "Start coalition"/,
   );
-  const start = source.slice(
-    source.indexOf("async function createCoalitionFromForm"),
-    source.indexOf("async function requestJoinCoalitionFromForm"),
+  const start = source.match(
+    /^async function createCoalitionFromForm\(formData\) \{[\s\S]*?^\}/mu,
   );
-  assert.match(start, /organizationSignup.submit\(formData\)/);
-  assert.doesNotMatch(start, /fetchJson/);
+  assert.ok(start, "The coalition signup submit handler exists");
+  assert.match(start[0], /organizationSignup.submit\(formData\)/);
+  assert.doesNotMatch(start[0], /fetchJson/);
   for (const file of ["server.js", "publicServer.js"]) {
     const server = await readFile(
       new URL(`../backend/src/${file}`, import.meta.url),

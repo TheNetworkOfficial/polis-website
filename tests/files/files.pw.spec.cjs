@@ -1770,6 +1770,9 @@ test("explicit Files workspace links override the cached workspace and never fal
     ),
   ).toBe(false);
 
+  // The title appears before the first workspace finishes listing folders.
+  // Wait for its final home render before attributing requests to the next URL.
+  await expect(page.getByText("Rule-based media prompt")).toBeVisible();
   captures.requests.length = 0;
   await page.goto("/files?workspace=files%3Av1%3Aorganization%3Aunavailable");
   await expect(
@@ -5320,6 +5323,36 @@ for (const scopeType of ["coalition", "candidate"]) {
         return json(route, {
           profile: { userId: "user-1", displayName: "Media Manager" },
         });
+      if (path === "/api/me/policy-acceptance")
+        return json(route, { ok: true, accepted: true });
+      if (
+        scopeType === "coalition" &&
+        path === "/api/coalitions/publishing-org"
+      )
+        return json(route, {
+          coalition: {
+            coalitionId: "publishing-org",
+            name: "Example Organization",
+          },
+          membership: {
+            status: "active",
+            roleKey: "member",
+            permissions: ["posts_submit"],
+          },
+        });
+      if (
+        scopeType === "candidate" &&
+        path === "/api/candidateDashboard/candidates"
+      )
+        return json(route, {
+          candidates: [
+            {
+              candidateId: "publishing-org",
+              isOwner: true,
+              profile: { displayName: "Example Organization" },
+            },
+          ],
+        });
       if (path === "/api/me/organization-workspaces")
         return json(route, {
           workspaces: [
@@ -5327,6 +5360,7 @@ for (const scopeType of ["coalition", "candidate"]) {
               scopeType,
               scopeId: "publishing-org",
               displayName: "Example Organization",
+              permissions: ["posts_submit"],
               isAdmin: true,
             },
           ],
@@ -5363,11 +5397,11 @@ for (const scopeType of ["coalition", "candidate"]) {
         ),
       )
       .toBe(true);
-    await expect(page.locator("textarea[name=description]")).toHaveValue(
+    await expect(page.locator("[data-create-caption-input]")).toHaveValue(
       draft.content.description,
     );
     await page.reload();
-    await expect(page.locator("textarea[name=description]")).toHaveValue(
+    await expect(page.locator("[data-create-caption-input]")).toHaveValue(
       draft.content.description,
     );
     expect(errors).toEqual([]);

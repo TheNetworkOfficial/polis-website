@@ -18,7 +18,45 @@ export const adminSocialLabels = {
   bluesky: "Bluesky",
   instagram: "Instagram",
   tiktok: "TikTok",
+  x: "X",
+  youtube: "YouTube",
 };
+
+function publicProfileOverrides(raw = {}) {
+  const profile = raw && typeof raw === "object" ? raw : {};
+  const value = (entry) =>
+    entry === null || entry === undefined ? null : adminText(entry);
+  return {
+    ...Object.fromEntries(
+      ["displayName", "description", "imageUrl", "website"].map((key) => [
+        key,
+        value(profile[key]),
+      ]),
+    ),
+    socials: Object.fromEntries(
+      Object.keys(adminSocialLabels).map((key) => [
+        key,
+        value(profile.socials?.[key]),
+      ]),
+    ),
+  };
+}
+
+export function adminPublicProfile(profile) {
+  const overrides = publicProfileOverrides(profile.publicProfile);
+  return {
+    displayName: overrides.displayName ?? profile.name,
+    description: overrides.description ?? profile.description,
+    imageUrl: overrides.imageUrl ?? profile.imageUrl,
+    website: overrides.website ?? profile.website,
+    socials: Object.fromEntries(
+      Object.keys(adminSocialLabels).map((key) => [
+        key,
+        overrides.socials[key] ?? profile[key],
+      ]),
+    ),
+  };
+}
 export const adminChannels = [
   {
     key: "phoneCall",
@@ -76,6 +114,7 @@ export function adminProfile(source = {}) {
     website: adminText(record.website),
     pacAssociated: record.pacAssociated === true,
     fecNumber: adminText(record.fecNumber),
+    publicProfile: publicProfileOverrides(record.publicProfile),
     ...Object.fromEntries(
       Object.keys(adminSocialLabels).map((key) => [
         key,
@@ -145,6 +184,25 @@ export function adminProfileErrors(profile) {
   if (profile.pacAssociated && !adminText(profile.fecNumber))
     errors.fecNumber =
       "Add the FEC number for this PAC-associated organization.";
+  const publicProfile = publicProfileOverrides(profile.publicProfile);
+  for (const key of ["displayName", "imageUrl"]) {
+    if (publicProfile[key] !== null && !publicProfile[key]) {
+      errors[`publicProfile.${key}`] =
+        "Add a public value or use the organization default.";
+    }
+  }
+  for (const key of ["imageUrl", "website"]) {
+    if (publicProfile[key] && !adminUrl(publicProfile[key])) {
+      errors[`publicProfile.${key}`] =
+        "Use a complete http:// or https:// address.";
+    }
+  }
+  for (const [key, value] of Object.entries(publicProfile.socials)) {
+    if (value && !adminUrl(value)) {
+      errors[`publicProfile.socials.${key}`] =
+        "Use a complete http:// or https:// address.";
+    }
+  }
   return errors;
 }
 export function adminProfilePayload(profile) {
@@ -171,6 +229,7 @@ export function adminProfilePayload(profile) {
     pacAssociated: profile.pacAssociated === true,
     fecNumber: profile.pacAssociated ? adminText(profile.fecNumber) : "",
     socials: Object.keys(socials).length ? socials : null,
+    publicProfile: publicProfileOverrides(profile.publicProfile),
   };
 }
 export function adminScripts(source = {}) {

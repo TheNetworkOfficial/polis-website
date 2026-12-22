@@ -92,6 +92,8 @@ function browserStub(t) {
     previousFormData = globalThis.FormData,
     listeners = new Map();
   globalThis.document = {
+    querySelectorAll: () => [],
+    querySelector: () => null,
     hidden: false,
     visibilityState: "visible",
     addEventListener: (name, handler) => listeners.set(name, handler),

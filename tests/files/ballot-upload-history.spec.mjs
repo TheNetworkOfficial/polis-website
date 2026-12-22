@@ -11,7 +11,7 @@ const model = await import(
 );
 const controller = await readFile(new URL("ballotChaser.js", scripts), "utf8");
 const historySource = controller.match(
-  / {2}function history\(\) \{\n([\s\S]*?)\n {2}\}/,
+  / {2}function history\(\) \{\r?\n([\s\S]*?)\r?\n {2}\}/,
 )[1];
 const escapeText = (value) =>
   String(value ?? "").replace(

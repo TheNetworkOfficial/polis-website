@@ -2,7 +2,9 @@ import "../../css/polis-design-system.css";
 import "./css/shared-feed.css";
 import "./css/civic-neon.css";
 import "./css/policy-acceptance.css";
+import { createMetaPublishingScope } from "./scripts/metaPublishingScope.js";
 import { createPolicyAcceptanceController } from "./scripts/policyAcceptance.js";
+import { contactStateOptions } from "./scripts/organizationContactPresentation.js";
 import "./css/texting-workspace.css";
 import "./css/coalition-workspace.css";
 import "./css/coalition-features.css";
@@ -10,11 +12,26 @@ import { createCoalitionPeopleInteractions } from "./scripts/coalitionPeoplePres
 const coalitionPeopleInteractions = createCoalitionPeopleInteractions();
 import "./css/coalition-rooms.css";
 import "./css/organization-publishing.css";
+import { installWorkspacePublishingEntry } from "./scripts/workspacePublishingEntry.js";
 import "./css/polis-auth.css";
 import "./css/coalition-people.css";
 import "./css/coalition-missions.css";
 import "./css/coalition-field-work.css";
 import "./css/coalition-calendar.css";
+import "./css/event-ticket.css";
+import {
+  hasEventTicketing,
+  refundAllowed,
+  renderTicketCheckout,
+  ticketAction,
+  ticketCheckoutEndpoint,
+  ticketCheckoutError,
+  ticketFeeQuote,
+  ticketMoney,
+  ticketPriceCents,
+  trustedTicketCheckoutUrl,
+  trustedTicketPayoutUrl,
+} from "./scripts/eventTicketCheckout.mjs";
 import {
   workspaceNavigationScope,
   withWorkspaceNavigationScope,
@@ -55,6 +72,7 @@ import {
 } from "./scripts/polisAuthPresentation.js";
 const polisAuthInteractions = createPolisAuthInteractions();
 import polisLogoUrl from "../../assets/images/polis/Polis.png";
+import civicGuideCoverUrl from "../../assets/images/polis/civic_guide_cover.webp";
 
 import {
   SharedFeedAuthError,
@@ -99,6 +117,12 @@ import { createTextingIntakePage } from "./scripts/textingIntake.js";
 import { createTextingWorkspacePage } from "./scripts/textingWorkspace.js";
 import { createOrganizationPeoplePage } from "./scripts/organizationPeople.js";
 import { createOrganizationDashboard } from "./scripts/organizationDashboard.js";
+import {
+  createPublicCoalitionProfile,
+  postAuthorCoalitionId,
+  publicCoalitionProfilePath,
+} from "./scripts/publicCoalitionProfile.js";
+import { publicProfileLinkIcon } from "./scripts/publicProfileLinkIcons.js";
 import { createBallotChaser } from "./scripts/ballotChaser.js";
 import {
   createOrganizationSignup,
@@ -126,6 +150,17 @@ import {
   organizationWorkspacePath,
   organizationPostPermissions,
 } from "./scripts/organizationPublishing.js";
+import {
+  publicationFields,
+  publicationHeaders,
+  publicationIntent,
+  publicationNotice,
+} from "./scripts/organizationPublicationModeration.js";
+import {
+  organizationMediaEditorSeed,
+  organizationMediaEditorRecipe,
+  downloadOrganizationMediaSource,
+} from "./scripts/organizationMediaEditor.js";
 import { contactBookPermissionDefinitions } from "./scripts/organizationContactPermissions.js";
 import {
   renderOrganizationPersonField,
@@ -154,11 +189,12 @@ import {
   buildComposerMediaItems,
   mediaPresentation,
   normalizeOrderedPostMedia,
-  visibleMediaUsageBadges,
 } from "./scripts/postMedia.js";
 
 const runtimeConfig =
   window.__POLIS_WEB_APP__ || window.__POLIS_SHARED_FEED__ || {};
+const publicationModerationClient =
+  runtimeConfig.publicationModerationClient === true;
 const root = document.getElementById("shared-feed-app");
 const restoreTextingSession = createTextingSessionRestorer(() =>
   restoreSharedFeedSession(state.auth.config, { clearOnFailure: false }),
@@ -400,6 +436,7 @@ const coalitionAdministrationPage = createCoalitionAdministration({
   navigate: navigateTo,
   onContextInvalidated: scheduleRender,
   onProfile: (payload, coalitionId) => {
+    publicCoalitionProfile.invalidate(coalitionId);
     if (currentCoalitionAdministrationContext()?.coalitionId !== coalitionId)
       return;
     const detail = state.pages.coalitions.detail;
@@ -629,12 +666,44 @@ const ballotChaserPage = createBallotChaser({
 });
 const organizationPublishingPage = createOrganizationPublishingPage({
   request: fetchJson,
+  publicationModerationClient,
   context: currentOrganizationWorkspaceContext,
   changed: scheduleRender,
   navigate: navigateTo,
   confirm: confirmDestructiveAction,
+  composerContent: organizationComposerContent,
+  onReviewRequired: () =>
+    showToast(
+      "Edits saved. Submit the updated draft for review before approval.",
+    ),
+});
+const publicCoalitionProfile = createPublicCoalitionProfile({
+  request: fetchJson,
+  currentCoalitionId: () =>
+    getCurrentRoute().routeKey === ROUTE_KEY_PUBLIC_COALITION_PROFILE
+      ? decodeRouteSegment(getCurrentRoute().routeParams.coalitionId)
+      : "",
+  viewerId: () => getAuthenticatedUser(state.auth.session)?.userId || "",
+  changed: scheduleRender,
+  normalizePost: normalizeFeedItem,
+  onFollowingChanged: (coalitionId, isFollowing) => {
+    for (const feed of Object.values(state.feeds)) {
+      feed.items = feed.items.map((item) =>
+        item.authorCoalitionId === coalitionId
+          ? { ...item, isFollowing }
+          : item,
+      );
+    }
+  },
 });
 const organizationSocialResources = new Map();
+const polisMetaPublishingScope = createMetaPublishingScope({
+  getScope: currentOrganizationWorkspaceContext,
+  getSocial: activeSocialResource,
+  apiBase: activeSocialApiBase,
+  fetchJson: (...args) => fetchJson(...args),
+  escapeHtml,
+});
 
 function currentOrganizationWorkspaceContext() {
   const route = getCurrentRoute();
@@ -653,7 +722,12 @@ let workspaceNavigationAccess = { key: "", loading: false, loaded: false };
 let workspaceNavigationGeneration = 0;
 
 function currentWorkspaceNavigationScope() {
-  if (getCurrentRoute().routeKey === ROUTE_KEY_AUTH) return null;
+  const { routeKey } = getCurrentRoute();
+  if (
+    routeKey === ROUTE_KEY_AUTH ||
+    routeKey === ROUTE_KEY_PUBLIC_COALITION_PROFILE
+  )
+    return null;
   return workspaceNavigationScope(
     window.location.pathname,
     window.location.search,
@@ -1310,6 +1384,7 @@ const ROUTE_KEY_COALITIONS = "coalitions";
 const ROUTE_KEY_COALITION_START = "coalition-start";
 const ROUTE_KEY_COALITION_JOIN = "coalition-join";
 const ROUTE_KEY_COALITION_DETAIL = "coalition-detail";
+const ROUTE_KEY_PUBLIC_COALITION_PROFILE = "public-coalition-profile";
 const ROUTE_KEY_COALITION_SECTION = "coalition-section";
 const ROUTE_KEY_ORGANIZATION_GOVERNANCE = "organization-governance";
 const ROUTE_KEY_ORGANIZATION_TEXTING_BALANCE = "organization-texting-balance";
@@ -1389,8 +1464,7 @@ const DISCOVER_OPENED_CALENDAR_DATES_STORAGE_KEY =
 const DISCOVER_VIEWED_ACHIEVEMENTS_STORAGE_KEY =
   "prefs.discover.achievements.viewed.v1";
 const CANDIDATE_DIRECTORY_LEVELS = [
-  { value: "", label: "All levels" },
-  { value: "federal", label: "Federal" },
+  { value: "federal", label: "Congress" },
   { value: "state", label: "State" },
   { value: "county", label: "County" },
   { value: "city", label: "City/Township" },
@@ -4037,6 +4111,11 @@ function parseRouteFromLocation(pathname = window.location.pathname) {
     [ROUTE_KEY_COALITION_START, /^\/organizations\/signup$/u, []],
     [ROUTE_KEY_COALITION_JOIN, /^\/coalitions\/join$/u, []],
     [
+      ROUTE_KEY_PUBLIC_COALITION_PROFILE,
+      /^\/coalitions\/([^/]+)\/profile$/u,
+      ["coalitionId"],
+    ],
+    [
       ROUTE_KEY_COALITION_SECTION,
       /^\/coalitions\/([^/]+)\/(.+)$/u,
       ["coalitionId", "section"],
@@ -5344,6 +5423,7 @@ function createPostComposerMentionState() {
 function createPostComposerPageState() {
   return {
     file: null,
+    savedMediaEditor: null,
     previewUrl: "",
     mediaType: "image",
     source: "",
@@ -5920,6 +6000,9 @@ const state = {
       list: {
         ...createPagedState(),
         filters: {},
+        coverage: null,
+        scopeUnavailable: false,
+        request: null,
         tagCatalog: createCandidateTagCatalogState(),
       },
       detail: {
@@ -6137,6 +6220,7 @@ const state = {
         saving: false,
         signupSaving: false,
         pendingPaymentReview: null,
+        ticketing: null,
         editorDraft: null,
         addressLookup: {
           query: "",
@@ -6779,6 +6863,7 @@ function isProtectedRoute(route = state.route) {
     !isElectionDayRoute(route) &&
     !isCtaInviteRoute(route) &&
     !isPublicPetitionRoute(route) &&
+    route.routeKey !== ROUTE_KEY_PUBLIC_COALITION_PROFILE &&
     !isPublicAccountRoute(route)
   );
 }
@@ -6830,6 +6915,7 @@ function getRouteSection(route = state.route) {
     routeKey === ROUTE_KEY_COALITIONS ||
     routeKey === ROUTE_KEY_COALITION_START ||
     routeKey === ROUTE_KEY_COALITION_JOIN ||
+    routeKey === ROUTE_KEY_PUBLIC_COALITION_PROFILE ||
     routeKey === ROUTE_KEY_COALITION_DETAIL ||
     routeKey === ROUTE_KEY_COALITION_SECTION ||
     routeKey === ROUTE_KEY_ORGANIZATION_GOVERNANCE ||
@@ -7170,6 +7256,10 @@ function getAdminDocumentTitle(route = state.route) {
 
 function getRouteDocumentTitle(route = state.route) {
   const routeKey = normalizeString(route?.routeKey);
+  if (routeKey === ROUTE_KEY_PUBLIC_COALITION_PROFILE) {
+    const name = publicCoalitionProfile.getCurrent()?.coalition?.name;
+    return `${name || "Coalition"} | Polis`;
+  }
   if (routeKey === ROUTE_KEY_PUBLIC_PETITION) {
     const petitionTitle = normalizeString(
       state.pages?.petitions?.public?.item?.title,
@@ -7439,6 +7529,15 @@ function navigateTo(path, { replace = false, exitWorkspace = false } = {}) {
     : normalizedPath.startsWith("/")
       ? normalizedPath
       : `/${normalizedPath}`;
+  const standalone = new URL(destination, window.location.origin);
+  if (
+    standalone.origin === window.location.origin &&
+    ["/voter-guide", "/plans-and-billing"].includes(standalone.pathname)
+  ) {
+    if (replace) window.location.replace(standalone.href);
+    else window.location.assign(standalone.href);
+    return;
+  }
   const nextUrl = exitWorkspace
     ? destination
     : withWorkspaceNavigationScope(
@@ -10105,6 +10204,14 @@ function normalizeFeedItem(raw = {}, index = 0) {
   }
 
   const postId = normalizeString(raw.postId);
+  const guide = raw.voterGuideAttachment;
+  const voterGuideAttachment = typeof guide?.publicId === "string" &&
+    /^[A-Za-z0-9_-]{1,120}$/u.test(guide.publicId) &&
+    Number.isSafeInteger(guide.revision) && guide.revision > 0 &&
+    normalizeString(guide.title)
+      ? { publicId: guide.publicId, revision: guide.revision,
+        title: normalizeString(guide.title), publisherName: normalizeString(guide.publisherName) }
+      : null;
   const rawType = normalizeString(raw.mediaType || raw.type).toLowerCase();
   const hasCanonicalMediaPayload = Array.isArray(raw.mediaItems);
   const mediaItems = normalizeOrderedPostMedia(raw);
@@ -10161,8 +10268,10 @@ function normalizeFeedItem(raw = {}, index = 0) {
     kind: "post",
     key: `post:${postId || index}`,
     postId,
+    voterGuideAttachment,
     authorUserId:
       normalizeString(raw.userId || raw.authorUserId || raw.authorId) || null,
+    authorCoalitionId: postAuthorCoalitionId(raw),
     authorDisplayName:
       normalizeString(raw.displayName || raw.userDisplayName) || "Post author",
     authorUsername: normalizeString(raw.username),
@@ -10273,6 +10382,7 @@ async function fetchJsonRaw(
     signal,
     keepalive = false,
     beforeDispatch,
+    onResponseStatus,
   } = {},
 ) {
   const baseUrl = getApiBaseUrl();
@@ -10337,6 +10447,7 @@ async function fetchJsonRaw(
     error.payload = payload;
     throw error;
   }
+  onResponseStatus?.(response.status);
   return payload;
 }
 
@@ -11595,6 +11706,15 @@ async function handleFollowAuthor(item) {
     return;
   }
 
+  if (item.authorCoalitionId) {
+    try {
+      await publicCoalitionProfile.setFollowing(item.authorCoalitionId, true);
+    } catch {
+      showToast("Follow failed. Try again.");
+    }
+    return;
+  }
+
   if (!item.authorUserId) {
     showToast("Profile unavailable.");
     return;
@@ -12098,7 +12218,11 @@ function resolveCandidateFollowTarget(candidate = {}) {
     return { candidateId: "", officialId };
   }
   if (normalizeString(candidate.kind) === "raceCandidate") {
-    return { candidateId: "", officialId: "" };
+    return {
+      candidateId: "",
+      officialId: "",
+      entityId: resolveCandidateEntityId(candidate),
+    };
   }
   return {
     candidateId: normalizeString(candidate.candidateId),
@@ -12106,23 +12230,36 @@ function resolveCandidateFollowTarget(candidate = {}) {
   };
 }
 
-function candidateFollowPendingKey(candidateId = "", officialId = "") {
+function candidateFollowPendingKey(
+  candidateId = "",
+  officialId = "",
+  entityId = "",
+) {
   const normalizedOfficialId = normalizeString(officialId);
   const normalizedCandidateId = normalizeString(candidateId);
   return normalizedOfficialId
     ? `official:${normalizedOfficialId}`
-    : normalizedCandidateId
-      ? `candidate:${normalizedCandidateId}`
-      : "";
+    : normalizeString(entityId)
+      ? `auto-candidate:${normalizeString(entityId)}`
+      : normalizedCandidateId
+        ? `candidate:${normalizedCandidateId}`
+        : "";
 }
 
-function candidateFollowTargetMatches(item, candidateId = "", officialId = "") {
+function candidateFollowTargetMatches(
+  item,
+  candidateId = "",
+  officialId = "",
+  entityId = "",
+) {
   const normalizedCandidateId = normalizeString(candidateId);
   const normalizedOfficialId = normalizeString(officialId);
   const itemOfficialId = resolveCandidateOfficialId(item);
   return normalizedOfficialId
     ? itemOfficialId === normalizedOfficialId
-    : normalizeString(item?.candidateId) === normalizedCandidateId;
+    : normalizeString(entityId)
+      ? resolveCandidateEntityId(item) === normalizeString(entityId)
+      : normalizeString(item?.candidateId) === normalizedCandidateId;
 }
 
 function isCandidateFollowPending(candidate = {}) {
@@ -12130,6 +12267,7 @@ function isCandidateFollowPending(candidate = {}) {
   const key = candidateFollowPendingKey(
     followTarget.candidateId,
     followTarget.officialId,
+    followTarget.entityId,
   );
   return key ? candidateFollowPendingKeys.has(key) : false;
 }
@@ -13116,12 +13254,136 @@ function normalizeTagList(value) {
     .filter(Boolean);
 }
 
+function normalizeCandidateRaceCall(value) {
+  if (
+    typeof value?.sourceName !== "string" ||
+    !value.sourceName.trim() ||
+    typeof value.sourceUrl !== "string" ||
+    (value.calledAt != null &&
+      (typeof value.calledAt !== "string" ||
+        !/(?:Z|[+-]\d{2}:\d{2})$/iu.test(value.calledAt) ||
+        !Number.isFinite(Date.parse(value.calledAt))))
+  ) {
+    return null;
+  }
+  try {
+    const sourceUrl = new URL(value.sourceUrl);
+    if (
+      sourceUrl.protocol !== "https:" ||
+      sourceUrl.username ||
+      sourceUrl.password
+    ) {
+      return null;
+    }
+    return {
+      sourceName: value.sourceName.trim(),
+      sourceUrl: sourceUrl.href,
+      calledAt: value.calledAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function safeDirectorySourceUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password
+      ? url.href
+      : "";
+  } catch {
+    return "";
+  }
+}
+
+/** Timing is planning information from the election authority. */
+function normalizeCertificationTiming(value) {
+  const expectedDate = value?.expectedDate;
+  const sourceLabel = normalizeString(value?.sourceLabel);
+  if (
+    typeof expectedDate !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/u.test(expectedDate) ||
+    !["certification", "results_declaration"].includes(value.milestone) ||
+    !sourceLabel
+  ) {
+    return null;
+  }
+  const date = new Date(expectedDate + "T00:00:00Z");
+  if (
+    !Number.isFinite(date.getTime()) ||
+    date.toISOString().slice(0, 10) !== expectedDate
+  ) {
+    return null;
+  }
+  return {
+    expectedDate,
+    milestone: value.milestone,
+    sourceLabel,
+    sourceUrl: safeDirectorySourceUrl(value.sourceUrl),
+    overdue: value.overdue === true,
+  };
+}
+
+/** Check elapsed freshness even when a cached response said fresh. */
+function candidateDirectoryHealthLabel(health, now = Date.now()) {
+  if (!health) return "Verification date unavailable";
+  const checked = Date.parse(health.lastSuccessfulAt);
+  const seconds = health.staleAfterSeconds;
+  let status = health.status;
+  if (status === "fresh") {
+    status =
+      !Number.isFinite(checked) ||
+      checked > now ||
+      !Number.isFinite(seconds) ||
+      seconds <= 0
+        ? "unavailable"
+        : now - checked >= seconds * 1000
+          ? "delayed"
+          : "fresh";
+  }
+  const label =
+    {
+      fresh: "Source checked",
+      delayed: "Updates delayed",
+      paused: "Updates paused",
+    }[status] || "Verification unavailable";
+  return Number.isFinite(checked)
+    ? `${label} · Last verified ${formatCalendarDate(health.lastSuccessfulAt)}`
+    : label;
+}
+
 function normalizeCandidate(raw = {}) {
   const kind = normalizeCandidateKind(raw);
   const socials =
     raw.socials && typeof raw.socials === "object" ? raw.socials : {};
+  let directoryStatus = normalizeString(raw.directoryStatus).toLowerCase();
+  const raceCall =
+    directoryStatus === "race_called" && kind !== "official"
+      ? normalizeCandidateRaceCall(raw.raceCall)
+      : null;
+  if (directoryStatus === "race_called" && !raceCall) {
+    directoryStatus = kind === "official" ? "" : "results_pending";
+  }
   return {
     itemId: normalizeString(raw.id),
+    candidacyId: normalizeString(raw.candidacyId),
+    seatId: normalizeString(raw.seatId),
+    directoryStatus,
+    raceCall,
+    certificationTiming:
+      kind !== "official" &&
+      ["results_pending", "race_called"].includes(directoryStatus)
+        ? normalizeCertificationTiming(raw.certificationTiming)
+        : null,
+    jurisdiction: normalizeString(raw.jurisdiction).toUpperCase(),
+    sourceAsOf: normalizeString(raw.sourceAsOf),
+    sourceUrl: safeDirectorySourceUrl(raw.sourceUrl),
+    sourceName: normalizeString(raw.sourceName || raw.authority),
+    sourceHealth:
+      raw.sourceHealth && typeof raw.sourceHealth === "object"
+        ? raw.sourceHealth
+        : null,
+    effectiveAt: normalizeString(raw.effectiveAt),
     kind,
     candidateId: normalizeString(raw.candidateId || raw.id || raw.userId) || "",
     userId: normalizeString(raw.userId || raw.ownerUserId || raw.candidateId),
@@ -13144,7 +13406,7 @@ function normalizeCandidate(raw = {}) {
     seat: normalizeString(raw.seat),
     districtType: normalizeString(raw.districtType),
     levelOfOffice: normalizeString(raw.levelOfOffice || raw.level),
-    state: normalizeString(raw.state),
+    state: normalizeString(raw.state || raw.jurisdiction),
     officeTitle: normalizeString(raw.officeTitle || raw.office),
     partyLabel: normalizeString(raw.partyLabel || raw.party),
     partyToken: normalizeElectionPartyToken(
@@ -13185,6 +13447,7 @@ function normalizeCandidate(raw = {}) {
 
 function normalizeOfficialProfile(raw = {}) {
   return {
+    ...normalizeCandidate({ ...raw, kind: "official" }),
     officialId: normalizeString(raw.officialId),
     displayName: normalizeString(raw.displayName || raw.name) || "Official",
     partyLabel: normalizeString(raw.partyLabel),
@@ -13208,6 +13471,7 @@ function normalizeOfficialProfile(raw = {}) {
 
 function normalizeAutoCandidateProfile(raw = {}) {
   return {
+    ...normalizeCandidate({ ...raw, kind: "raceCandidate" }),
     entityId: normalizeString(raw.entityId),
     displayName: normalizeString(raw.displayName || raw.name) || "Candidate",
     partyLabel: normalizeString(raw.partyLabel),
@@ -21382,16 +21646,60 @@ function candidateDirectoryEmptyMessage(feed) {
     : "No candidates match these filters.";
 }
 
+const CANDIDATE_DIRECTORY_JURISDICTIONS = [
+  ["US", "Nationwide"],
+  ...contactStateOptions
+    .filter(([code]) => code !== "UM")
+    .sort((left, right) => left[1].localeCompare(right[1])),
+];
+const candidateDirectoryJurisdictionLabels = new Map(
+  CANDIDATE_DIRECTORY_JURISDICTIONS,
+);
+const CANDIDATE_DIRECTORY_STATUS_LABELS = new Map([
+  ["active", "Running"],
+  ["results_pending", "Results pending"],
+  ["race_called", "Race called"],
+  ["official_elect", "Official-elect"],
+  ["advanced", "Advanced"],
+  ["lost", "Lost election"],
+  ["withdrawn", "Withdrawn"],
+  ["concluded", "Race concluded"],
+  ["serving", "Serving"],
+  ["vacant", "Vacant"],
+]);
+
+function candidateDirectorySupportsFederal(level) {
+  return !level || level === "federal";
+}
+
 function candidateDirectoryOptionsFromParams(
   params = readCurrentSearchParams(),
 ) {
   const hideRaw = normalizeString(
     params.get("hideAutoGenerated"),
   ).toLowerCase();
+  const feed = normalizeCandidateDirectoryFeed(
+    params.get("feed") || params.get("mode"),
+  );
+  const level = normalizeString(params.get("level")).toLowerCase() || "federal";
+  const supportsFederal = candidateDirectorySupportsFederal(level);
+  const jurisdiction = normalizeString(
+    params.get("jurisdiction"),
+  ).toUpperCase();
   return {
-    feed: normalizeCandidateDirectoryFeed(
-      params.get("feed") || params.get("mode"),
-    ),
+    feed,
+    level,
+    supportsFederal,
+    jurisdiction:
+      supportsFederal && candidateDirectoryJurisdictionLabels.has(jurisdiction)
+        ? jurisdiction
+        : "US",
+    view:
+      supportsFederal &&
+      feed === "candidates" &&
+      params.get("view") === "history"
+        ? "history"
+        : "current",
     hideAutoGenerated: ["true", "1", "yes", "on"].includes(hideRaw),
   };
 }
@@ -21428,7 +21736,9 @@ function renderCandidateDirectoryFilters(list, feedMode, isOfficialsMode) {
   const catalog = list.tagCatalog || createCandidateTagCatalogState();
   const selectedTags = candidateDirectorySelectedTags(filters);
   const selectedTagSet = new Set(selectedTags);
-  const selectedLevel = normalizeString(filters.level).toLowerCase();
+  const selectedLevel = directoryOptions.level;
+  const scopeHidden = directoryOptions.supportsFederal ? "" : " hidden";
+  const scopeDisabled = disabledAttr(!directoryOptions.supportsFederal);
   const categories = Array.isArray(catalog.categories)
     ? catalog.categories
     : [];
@@ -21443,6 +21753,15 @@ function renderCandidateDirectoryFilters(list, feedMode, isOfficialsMode) {
       <span>Search by name</span>
       <input type="search" name="q" placeholder="${escapeHtml(isOfficialsMode ? "Search elected officials" : "Search candidates")}" value="${escapeHtml(filters.q || "")}" autocomplete="off" />
     </label>
+    <label class="shared-candidate-directory-filter__district" data-candidate-directory-scope${scopeHidden}>
+      <span>Jurisdiction</span>
+      <select name="jurisdiction"${scopeDisabled}>
+        ${CANDIDATE_DIRECTORY_JURISDICTIONS.map(
+          ([code, name]) =>
+            `<option value="${code}"${selectedAttr(directoryOptions.jurisdiction === code)}>${escapeHtml(name)}</option>`,
+        ).join("")}
+      </select>
+    </label>
     <div class="shared-candidate-directory-filter__levels" role="group" aria-label="Government level">
       ${CANDIDATE_DIRECTORY_LEVELS.map(
         (level) =>
@@ -21453,6 +21772,17 @@ function renderCandidateDirectoryFilters(list, feedMode, isOfficialsMode) {
       <span>District</span>
       <input type="text" name="district" placeholder="MT-01, Ward 4" value="${escapeHtml(filters.district || "")}" autocomplete="off" />
     </label>
+    ${
+      isOfficialsMode
+        ? ""
+        : `<label class="shared-candidate-directory-filter__district" data-candidate-directory-scope${scopeHidden}>
+      <span>Candidate view</span>
+      <select name="view"${scopeDisabled}>
+        <option value="current"${selectedAttr(directoryOptions.view === "current")}>Current races</option>
+        <option value="history"${selectedAttr(directoryOptions.view === "history")}>Candidate history</option>
+      </select>
+    </label>`
+    }
     <label class="shared-form__checkbox shared-candidate-directory-hide-auto">
       <input type="checkbox" name="hideAutoGenerated"${checkedAttr(directoryOptions.hideAutoGenerated)} />
       <span>Hide auto-generated accounts</span>
@@ -21504,16 +21834,14 @@ function renderCandidateDirectoryFilters(list, feedMode, isOfficialsMode) {
 
 function buildCandidateDirectoryRoute(overrides = {}) {
   const params = readCurrentSearchParams();
-  const hasOverride = (key) =>
-    Object.prototype.hasOwnProperty.call(overrides, key);
-  const feed = normalizeCandidateDirectoryFeed(
-    hasOverride("feed") ? overrides.feed : params.get("feed"),
-  );
-  const hideAutoGenerated = hasOverride("hideAutoGenerated")
-    ? overrides.hideAutoGenerated === true
-    : candidateDirectoryOptionsFromParams(params).hideAutoGenerated;
+  const options = candidateDirectoryOptionsFromParams(params);
+  const feed = normalizeCandidateDirectoryFeed(overrides.feed ?? options.feed);
+  const hideAutoGenerated =
+    overrides.hideAutoGenerated ?? options.hideAutoGenerated;
   return buildRouteWithQuery("/candidates", {
     feed,
+    jurisdiction: options.jurisdiction === "US" ? "" : options.jurisdiction,
+    view: feed === "candidates" && options.view === "history" ? "history" : "",
     q: params.get("q"),
     level: params.get("level"),
     district: params.get("district"),
@@ -21522,132 +21850,144 @@ function buildCandidateDirectoryRoute(overrides = {}) {
   });
 }
 
-async function loadCandidateList({ refresh = false } = {}) {
-  const list = state.pages.candidates.list;
-  if (list.loading || list.loadingMore) {
-    return;
+function candidateDirectoryQuery(params, options) {
+  const query = new URLSearchParams({
+    feed: options.feed,
+    limit: "24",
+  });
+  if (options.supportsFederal) {
+    query.set("directoryVersion", "2");
+    query.set("jurisdiction", options.jurisdiction);
+    query.set("view", options.view);
   }
-  const params = readCurrentSearchParams();
-  const directoryOptions = candidateDirectoryOptionsFromParams(params);
-  if (refresh) {
-    list.items = [];
-    list.nextCursor = null;
-    list.loaded = false;
+  if (options.level) query.set("level", options.level);
+  for (const key of ["q", "district", "tags"]) {
+    const value = params.get(key);
+    if (value) query.set(key, value);
   }
-  list.filters = {
-    ...Object.fromEntries(params.entries()),
-    feed: directoryOptions.feed,
-    hideAutoGenerated: directoryOptions.hideAutoGenerated,
-  };
-  list.loading = true;
-  list.error = "";
-  scheduleRender();
+  if (options.hideAutoGenerated) query.set("hideAutoGenerated", "true");
+  return query;
+}
 
-  try {
-    const query = new URLSearchParams({
-      limit: "24",
-      ...(params.get("q") ? { q: params.get("q") } : {}),
-      ...(params.get("level") ? { level: params.get("level") } : {}),
-      ...(params.get("district") ? { district: params.get("district") } : {}),
-      ...(params.get("tags") ? { tags: params.get("tags") } : {}),
-      feed: directoryOptions.feed,
-      ...(directoryOptions.hideAutoGenerated
-        ? { hideAutoGenerated: "true" }
-        : {}),
-    });
-    const payload = await fetchJson(`/api/candidates?${query.toString()}`, {
-      auth: true,
-    });
-    list.items = (payload.items || []).map(normalizeCandidate);
-    list.nextCursor =
-      normalizeString(payload.cursor || payload.nextCursor) || null;
-    list.loaded = true;
-  } catch (error) {
-    list.error =
-      normalizeString(error?.message) || "Candidates could not be loaded.";
-  } finally {
-    list.loading = false;
-    scheduleRender();
-  }
+function candidateDirectoryItemKey(item) {
+  return (
+    item.candidacyId ||
+    (item.directoryStatus === "vacant" ? item.seatId : "") ||
+    (item.directoryStatus ? item.itemId : "") ||
+    item.candidateId ||
+    item.officialId ||
+    item.entityId ||
+    item.username ||
+    item.displayName
+  );
 }
 
 /**
- * Appends the next candidate page while deduplicating repeated cursor results.
+ * A new directory query supersedes any in-flight page from the previous scope.
  */
-async function loadMoreCandidateList() {
+async function loadCandidateList({
+  refresh = false,
+  append = false,
+  background = false,
+} = {}) {
   const list = state.pages.candidates.list;
-  if (!list.nextCursor || list.loading || list.loadingMore) {
-    return;
-  }
-
   const params = readCurrentSearchParams();
-  const directoryOptions = candidateDirectoryOptionsFromParams(params);
-  const previousCursor = list.nextCursor;
-  list.filters = {
-    ...Object.fromEntries(params.entries()),
-    feed: directoryOptions.feed,
-    hideAutoGenerated: directoryOptions.hideAutoGenerated,
-  };
-  list.loadingMore = true;
+  const options = candidateDirectoryOptionsFromParams(params);
+  const query = candidateDirectoryQuery(params, options);
+  const request = { key: query.toString() };
+  const scopeChanged = list.request?.key !== request.key;
+  if (append && (!list.nextCursor || scopeChanged)) return;
+  if (!scopeChanged && (list.loading || list.loadingMore)) return;
+
+  if (!append && (scopeChanged || (refresh && !background))) {
+    Object.assign(list, createPagedState(), {
+      coverage: null,
+      scopeUnavailable: false,
+    });
+  }
+  const previousCursor = append ? list.nextCursor : null;
+  if (previousCursor) query.set("cursor", previousCursor);
+  list.request = request;
+  list.lastAttemptAt = Date.now();
+  list.filters = { ...Object.fromEntries(params.entries()), ...options };
+  list.loading = !append;
+  list.loadingMore = append;
   list.error = "";
   scheduleRender();
+  const isCurrent = () =>
+    state.pages.candidates.list === list && list.request === request;
 
   try {
-    const query = new URLSearchParams({
-      limit: "24",
-      cursor: previousCursor,
-      ...(params.get("q") ? { q: params.get("q") } : {}),
-      ...(params.get("level") ? { level: params.get("level") } : {}),
-      ...(params.get("district") ? { district: params.get("district") } : {}),
-      ...(params.get("tags") ? { tags: params.get("tags") } : {}),
-      feed: directoryOptions.feed,
-      ...(directoryOptions.hideAutoGenerated
-        ? { hideAutoGenerated: "true" }
-        : {}),
-    });
     const payload = await fetchJson(`/api/candidates?${query.toString()}`, {
       auth: true,
     });
+    if (!isCurrent()) return;
     const incoming = (payload.items || []).map(normalizeCandidate);
-    const seenKeys = new Set(
-      list.items.map(
-        (item) =>
-          normalizeString(item.candidateId) ||
-          normalizeString(item.officialId) ||
-          normalizeString(item.entityId) ||
-          normalizeString(item.username) ||
-          normalizeString(item.displayName),
-      ),
-    );
-    const nextItems = incoming.filter((item) => {
-      const candidateKey =
-        normalizeString(item.candidateId) ||
-        normalizeString(item.officialId) ||
-        normalizeString(item.entityId) ||
-        normalizeString(item.username) ||
-        normalizeString(item.displayName);
-      if (!candidateKey || seenKeys.has(candidateKey)) {
-        return false;
-      }
-      seenKeys.add(candidateKey);
-      return true;
-    });
+    const coverage =
+      payload.directoryCoverage || (append ? list.coverage : null);
+    const needsV2 = options.jurisdiction !== "US" || options.view === "history";
+    const hasV2 =
+      coverage ||
+      Number(payload.directoryVersion) === 2 ||
+      incoming.some((item) => item.directoryStatus && item.jurisdiction);
+    list.scopeUnavailable = Boolean(needsV2 && !hasV2);
+    list.coverage = coverage;
+    const existing = append ? list.items : [];
+    const seenKeys = new Set(existing.map(candidateDirectoryItemKey));
+    const nextItems = list.scopeUnavailable
+      ? []
+      : incoming.filter((item) => {
+          const key = candidateDirectoryItemKey(item);
+          if (!key || seenKeys.has(key)) return false;
+          seenKeys.add(key);
+          return true;
+        });
     const nextCursor =
       normalizeString(payload.cursor || payload.nextCursor) || null;
 
-    list.items = list.items.concat(nextItems);
+    list.items = existing.concat(nextItems);
     list.nextCursor =
-      nextCursor === previousCursor && nextItems.length === 0
+      list.scopeUnavailable || nextCursor === previousCursor
         ? null
         : nextCursor;
     list.loaded = true;
+    list.lastSuccessfulAt = Date.now();
   } catch (error) {
-    list.error =
-      normalizeString(error?.message) || "More candidates could not be loaded.";
+    if (isCurrent()) {
+      const label = candidateDirectoryFeedLabel(options.feed);
+      list.error =
+        normalizeString(error?.message) ||
+        `${append ? "More " : ""}${label} could not be loaded.`;
+    }
   } finally {
-    list.loadingMore = false;
-    scheduleRender();
+    if (isCurrent()) {
+      list.loading = false;
+      list.loadingMore = false;
+      scheduleRender();
+    }
   }
+}
+
+function loadMoreCandidateList() {
+  return loadCandidateList({ append: true });
+}
+
+/** Poll only the visible directory, with bounded retries after failures. */
+function refreshCandidateDirectoryIfDue(
+  now = Date.now(),
+  { scheduled = false } = {},
+) {
+  if (document.hidden || getCurrentRoute().routeKey !== ROUTE_KEY_CANDIDATES)
+    return;
+  const list = state.pages.candidates.list;
+  if (
+    !list.loaded ||
+    list.loading ||
+    list.loadingMore ||
+    (!scheduled && now - (list.lastAttemptAt || 0) < 5 * 60 * 1000)
+  )
+    return;
+  loadCandidateList({ refresh: true, background: true }).catch(() => {});
 }
 
 async function loadCandidateDetail(candidateId, { refresh = false } = {}) {
@@ -25318,7 +25658,9 @@ async function decideCoalitionJoinRequest(decision, userId, applicationId) {
   const path = window.location.pathname;
   const request = workspace.joinRequests.find(
     (item) =>
-      item.isPending && item.userId === userId && item.applicationId === applicationId,
+      item.isPending &&
+      item.userId === userId &&
+      item.applicationId === applicationId,
   );
   const isCurrent = () =>
     actor &&
@@ -25336,47 +25678,60 @@ async function decideCoalitionJoinRequest(decision, userId, applicationId) {
   workspace.error = "";
   scheduleRender();
   try {
-    const reason = decision === "reject"
-      ? await requestTextPrompt({
-          eyebrow: "Organization access",
-          title: "Reject join request?",
-          message: "You can include a reason for the decision.",
-          inputLabel: "Optional rejection reason",
-          confirmLabel: "Reject request",
-          icon: "close",
-          tone: "danger",
-        })
-      : "";
+    const reason =
+      decision === "reject"
+        ? await requestTextPrompt({
+            eyebrow: "Organization access",
+            title: "Reject join request?",
+            message: "You can include a reason for the decision.",
+            inputLabel: "Optional rejection reason",
+            confirmLabel: "Reject request",
+            icon: "close",
+            tone: "danger",
+          })
+        : "";
     if (reason === null || !isCurrent()) return;
     await fetchJsonRaw(
       `/api/coalitions/${encodeURIComponent(coalitionId)}/join_requests/${encodeURIComponent(userId)}/${decision}`,
       {
         auth: true,
         method: "POST",
-        body: { ...(applicationId ? { applicationId } : {}), ...(reason ? { reason } : {}) },
+        body: {
+          ...(applicationId ? { applicationId } : {}),
+          ...(reason ? { reason } : {}),
+        },
         beforeDispatch: () => {
           if (!isCurrent()) throw new Error("join_review_context_changed");
         },
       },
     );
     if (!isCurrent()) return;
-    showToast(decision === "approve" ? "Join request approved." : "Join request rejected.");
+    showToast(
+      decision === "approve"
+        ? "Join request approved."
+        : "Join request rejected.",
+    );
     await loadCoalitionDetail(coalitionId, { refresh: true });
   } catch (error) {
     if (!isCurrent()) return;
     if (error.payload?.error === "join_application_state_changed") {
-      showToast("The application changed. Review the latest version before making a decision.");
+      showToast(
+        "The application changed. Review the latest version before making a decision.",
+      );
       await loadCoalitionDetail(coalitionId, { refresh: true });
     } else {
-      workspace.error = decision === "approve" ? "Join request could not be approved." : "Join request could not be rejected.";
+      workspace.error =
+        decision === "approve"
+          ? "Join request could not be approved."
+          : "Join request could not be rejected.";
       showToast(workspace.error);
     }
   } finally {
-    if (workspace.actionPendingKey === actionKey) workspace.actionPendingKey = "";
+    if (workspace.actionPendingKey === actionKey)
+      workspace.actionPendingKey = "";
     scheduleRender();
   }
 }
-
 
 async function cancelCoalitionInvitation(userId) {
   const coalitionId = currentCoalitionDetailId();
@@ -37180,9 +37535,12 @@ async function loadCoalitionDetail(coalitionId, { refresh = false } = {}) {
         byKey.joinRequests.value,
         ["items", "requests", "joinRequests"],
       ).map(normalizeCoalitionJoinRequest);
-      reviewWorkspace.joinRequestsCursor = normalizeString(byKey.joinRequests.value?.nextCursor);
+      reviewWorkspace.joinRequestsCursor = normalizeString(
+        byKey.joinRequests.value?.nextCursor,
+      );
     } else {
-      reviewWorkspace.joinRequestsError = "Could not load join requests. Try again.";
+      reviewWorkspace.joinRequestsError =
+        "Could not load join requests. Try again.";
     }
   }
   if (byKey.missions.status === "fulfilled") {
@@ -37757,10 +38115,15 @@ async function submitOfficialVoteOpinion(officialId, voteId, opinion) {
   }
 }
 
-async function toggleCandidateFollow(candidateId, officialId = "") {
+async function toggleCandidateFollow(
+  candidateId,
+  officialId = "",
+  entityId = "",
+) {
   const normalizedCandidateId = decodeRouteSegment(candidateId);
   const normalizedOfficialId = decodeRouteSegment(officialId);
-  if (!normalizedCandidateId && !normalizedOfficialId) {
+  const normalizedEntityId = decodeRouteSegment(entityId);
+  if (!normalizedCandidateId && !normalizedOfficialId && !normalizedEntityId) {
     return;
   }
   if (!state.auth.session) {
@@ -37770,6 +38133,7 @@ async function toggleCandidateFollow(candidateId, officialId = "") {
   const pendingKey = candidateFollowPendingKey(
     normalizedCandidateId,
     normalizedOfficialId,
+    normalizedEntityId,
   );
   if (pendingKey && candidateFollowPendingKeys.has(pendingKey)) {
     return;
@@ -37780,7 +38144,9 @@ async function toggleCandidateFollow(candidateId, officialId = "") {
   }
   const path = normalizedOfficialId
     ? `/api/officials/${encodeURIComponent(normalizedOfficialId)}/follow`
-    : `/api/candidates/${encodeURIComponent(normalizedCandidateId)}/follow`;
+    : normalizedEntityId
+      ? `/api/auto-candidates/${encodeURIComponent(normalizedEntityId)}/follow`
+      : `/api/candidates/${encodeURIComponent(normalizedCandidateId)}/follow`;
   try {
     const payload = await fetchJson(path, {
       auth: true,
@@ -37796,6 +38162,7 @@ async function toggleCandidateFollow(candidateId, officialId = "") {
           item,
           normalizedCandidateId,
           normalizedOfficialId,
+          normalizedEntityId,
         )
           ? applyResolvedFollowState(item, nextFollowing, nextFollowersCount)
           : item,
@@ -37806,6 +38173,7 @@ async function toggleCandidateFollow(candidateId, officialId = "") {
           item,
           normalizedCandidateId,
           normalizedOfficialId,
+          normalizedEntityId,
         )
           ? applyResolvedFollowState(item, nextFollowing, nextFollowersCount)
           : item,
@@ -37817,6 +38185,7 @@ async function toggleCandidateFollow(candidateId, officialId = "") {
         candidateDetail,
         normalizedCandidateId,
         normalizedOfficialId,
+        normalizedEntityId,
       )
     ) {
       state.pages.candidates.detail.item = applyResolvedFollowState(
@@ -37826,6 +38195,18 @@ async function toggleCandidateFollow(candidateId, officialId = "") {
       );
     }
     const officialDetail = state.pages.candidates.officialDetail.item;
+    const autoDetail = state.pages.candidates.autoDetail.item;
+    if (
+      autoDetail &&
+      normalizedEntityId &&
+      resolveCandidateEntityId(autoDetail) === normalizedEntityId
+    ) {
+      state.pages.candidates.autoDetail.item = applyResolvedFollowState(
+        autoDetail,
+        nextFollowing,
+        nextFollowersCount,
+      );
+    }
     if (
       officialDetail &&
       normalizedOfficialId &&
@@ -39575,10 +39956,15 @@ async function loadEventDetail(eventId, { refresh = false } = {}) {
   if (!normalizedEventId) {
     return;
   }
-  if (detail.loading) {
+  const actor = state.auth.user?.userId;
+  if (detail.loading && detail.request?.eventId === normalizedEventId &&
+      detail.request?.actor === actor) {
     return;
   }
-  if (refresh) {
+  const request = { eventId: normalizedEventId, actor };
+  detail.request = request;
+  const current = () => detail.request === request && state.auth.user?.userId === actor;
+  if (refresh || detail.item?.eventId !== normalizedEventId) {
     detail.item = null;
   }
   detail.loading = true;
@@ -39592,13 +39978,174 @@ async function loadEventDetail(eventId, { refresh = false } = {}) {
         auth: true,
       },
     );
+    if (!current()) return;
     detail.item = normalizeEvent(payload.event || payload);
+    if (eventRequiresPayment(detail.item)) {
+      await loadEventTickets(normalizedEventId);
+    }
   } catch (error) {
-    detail.error = normalizeString(error?.message) || "Event unavailable.";
+    if (current()) {
+      detail.error = normalizeString(error?.message) || "Event unavailable.";
+    }
   } finally {
-    detail.loading = false;
+    if (detail.request === request) {
+      detail.loading = false;
+      scheduleRender();
+    }
+  }
+}
+
+function eventTickets(eventId) {
+  const tickets = state.pages.events.detail.ticketing;
+  return tickets &&
+    tickets.eventId === eventId &&
+    tickets.actor === state.auth.user?.userId ? tickets : null;
+}
+
+async function loadEventTickets(eventId) {
+  const actor = state.auth.user?.userId;
+  if (!actor) return;
+  const detail = state.pages.events.detail;
+  const tickets = { eventId, actor, loaded: false, payload: null };
+  detail.ticketing = tickets;
+  scheduleRender();
+  try {
+    const payload = await fetchJson(ticketCheckoutEndpoint(eventId), { auth: true });
+    if (eventTickets(eventId) !== tickets) return;
+    tickets.payload = payload;
+    if (payload?.walletAvailable && !payload.order) {
+      const returning = readCurrentSearchParams().get("walletReturn") === "1";
+      try {
+        tickets.wallet = await fetchJson(ticketCheckoutEndpoint(eventId, returning ? "wallet/confirm" : "wallet"), {
+          auth: true, ...(returning ? { method: "POST", body: {} } : {}),
+          headers: { "X-Polis-Expected-Actor": actor },
+        });
+        tickets.walletCardId = tickets.wallet.cards?.[0]?.id || "";
+      } catch (error) {
+        if (returning) tickets.error = ticketCheckoutError(error, "Couldn't confirm your saved card. Try again.");
+      }
+    }
+  } catch (error) {
+    if (eventTickets(eventId) !== tickets) return;
+    if (error.status !== 404) {
+      tickets.error = ticketCheckoutError(error, "Couldn't load tickets. Try again.");
+    }
+  } finally {
+    tickets.loaded = true;
     scheduleRender();
   }
+}
+
+async function handleEventTicketAction(action, eventId, cardId) {
+  const tickets = eventTickets(eventId);
+  if (!tickets || !tickets.loaded || tickets.busy) return;
+  if (action === "reload") {
+    await loadEventTickets(eventId);
+    return;
+  }
+  if (action === "receipt" || action === "close-receipt") {
+    tickets.receipt = action === "receipt";
+    scheduleRender();
+    return;
+  }
+  if (action === "view") {
+    tickets.confirmation = false;
+    scheduleRender();
+    return;
+  }
+  if (action === "refund" || action === "cancel-refund") {
+    tickets.refundConfirm = action === "refund" && refundAllowed(tickets.payload);
+    scheduleRender();
+    return;
+  }
+  if (action.startsWith("wallet-")) {
+    await handleEventTicketWalletAction(action, tickets, cardId);
+    return;
+  }
+  const operation = { checkout: "checkout", check: "confirm", "confirm-refund": "refund" }[action];
+  if (
+    !operation ||
+    (operation === "checkout" && !tickets.payload?.enabled) ||
+    (operation === "refund" &&
+      (!tickets.refundConfirm || !refundAllowed(tickets.payload)))
+  ) return;
+  tickets.busy = true;
+  tickets.error = "";
+  scheduleRender();
+  try {
+    const payload = await fetchJson(ticketCheckoutEndpoint(eventId, operation), {
+      auth: true,
+      method: "POST",
+      body: operation === "checkout" ? {
+        expectedAmountCents: tickets.payload.amountCents,
+        ...(tickets.walletCardId && !tickets.payload.order ? { walletCardId: tickets.walletCardId } : {}),
+      } : {},
+      headers: { "X-Polis-Expected-Actor": tickets.actor },
+    });
+    if (eventTickets(eventId) !== tickets) return;
+    tickets.payload = payload;
+    tickets.refundConfirm = false;
+    if (operation === "confirm" && payload.order?.status === "paid") {
+      tickets.confirmation = true;
+    }
+    if (operation === "checkout" && payload.checkoutUrl) {
+      const url = trustedTicketCheckoutUrl(payload.checkoutUrl);
+      if (!url) throw new Error("ticketing_unavailable");
+      // A Checkout response may arrive after the user has left this event.
+      const path = window.location.pathname.replace(/\/$/u, "");
+      if (path === eventPaymentRoute(eventId) || path === eventSignupRoute(eventId)) {
+        window.location.assign(url);
+      }
+    }
+  } catch (error) {
+    if (eventTickets(eventId) === tickets) {
+      tickets.error = ticketCheckoutError(error, "Couldn't complete this step. Try again.");
+    }
+  } finally {
+    tickets.busy = false;
+    scheduleRender();
+  }
+}
+
+async function handleEventTicketWalletAction(action, tickets, cardId) {
+  if (!tickets.wallet?.available || tickets.payload?.order) return;
+  const cards = tickets.wallet.cards || [];
+  const chosen = cards.find((card) => card.id === cardId);
+  if (action === "wallet-change") tickets.walletExpanded = !tickets.walletExpanded;
+  else if (action === "wallet-select-one-time") tickets.walletCardId = "";
+  else if (action === "wallet-select" && chosen) tickets.walletCardId = chosen.id;
+  else if (action === "wallet-remove" && chosen) tickets.walletRemoving = chosen.id;
+  else if (action === "wallet-remove-cancel") tickets.walletRemoving = "";
+  else if (action === "wallet-setup" || (action === "wallet-remove-confirm" && tickets.walletRemoving)) {
+    const adding = action === "wallet-setup";
+    tickets.busy = true;
+    tickets.error = "";
+    scheduleRender();
+    try {
+      if (adding) tickets.walletRequestId ??= crypto.randomUUID();
+      const result = await fetchJson(ticketCheckoutEndpoint(tickets.eventId, adding ? "wallet/setup" : "wallet/remove"), {
+        auth: true, method: "POST", headers: { "X-Polis-Expected-Actor": tickets.actor },
+        body: adding ? { consent: true, requestId: tickets.walletRequestId } : { walletCardId: tickets.walletRemoving },
+      });
+      if (eventTickets(tickets.eventId) !== tickets) return;
+      if (adding) {
+        const url = trustedTicketCheckoutUrl(result.checkoutUrl);
+        if (!url || !new URL(url).pathname.includes("/cs_test_")) {
+          throw new Error("ticketing_unavailable");
+        }
+        if (window.location.pathname.replace(/\/$/u, "") === eventPaymentRoute(tickets.eventId)) window.location.assign(url);
+      } else {
+        tickets.wallet = result;
+        if (tickets.walletCardId === tickets.walletRemoving) tickets.walletCardId = "";
+        tickets.walletRemoving = "";
+      }
+    } catch (error) {
+      if (eventTickets(tickets.eventId) === tickets) tickets.error = ticketCheckoutError(error, "Couldn't update payment methods. Try again.");
+    } finally {
+      tickets.busy = false;
+    }
+  }
+  scheduleRender();
 }
 
 async function loadManageEvents({ refresh = false } = {}) {
@@ -39645,7 +40192,7 @@ function defaultEventEditorTimes(event = {}) {
 }
 
 function eventEditorKey(event = {}, mode = "create") {
-  return `${normalizeString(mode) || "create"}:${normalizeString(event.eventId)}`;
+  return `${state.auth.user?.userId || ""}:${normalizeString(mode) || "create"}:${normalizeString(event.eventId)}`;
 }
 
 function createEventEditorDraft(event = {}, mode = "create") {
@@ -39681,7 +40228,60 @@ function createEventEditorDraft(event = {}, mode = "create") {
       event.costAmount === null || event.costAmount === undefined
         ? ""
         : String(event.costAmount),
+    ticketConfiguration: event.raw?.ticketing || null,
+    ticketCapacity: String(event.raw?.ticketing?.capacity ?? ""),
+    ticketWorkspaceId: normalizeString(event.raw?.ticketing?.workspaceId) ||
+      (event.raw?.hostCoalitionId
+        ? `coalition:${event.raw.hostCoalitionId}`
+        : (event.hostUserId || state.auth.user?.userId)
+          ? `candidate:${event.hostUserId || state.auth.user?.userId}`
+          : ""),
+    ticketLegacy: mode === "edit" && eventRequiresPayment(event) && !event.raw?.ticketing,
   };
+}
+
+function eventEditorUsesTickets(draft) {
+  return !draft.isFree && !draft.ticketLegacy;
+}
+
+async function loadEventPayouts(draft, action = "") {
+  const actor = state.auth.user?.userId;
+  const workspace = draft.ticketWorkspaceId;
+  if (!actor || !workspace || draft.payoutLoading) return;
+  const path = `/api/event-ticketing/workspaces/${encodeURIComponent(workspace)}/payouts`;
+  const current = () => state.pages.events.detail.editorDraft === draft &&
+    state.auth.user?.userId === actor;
+  const popup = action === "connect" ? window.open("about:blank", "_blank") : null;
+  if (popup) popup.opener = null;
+  draft.payoutLoading = true;
+  draft.payoutError = "";
+  scheduleRender();
+  try {
+    const payout = await fetchJson(path + (action ? "/" + action : ""), action
+      ? { auth: true, method: "POST", body: {} }
+      : { auth: true });
+    if (!current()) {
+      popup?.close();
+      return;
+    }
+    if (action) {
+      const url = trustedTicketPayoutUrl(payout.url);
+      if (!url) throw new Error("Could not open Stripe payout setup.");
+      if (popup && !popup.closed) popup.location.replace(url);
+      else draft.payoutUrl = url;
+    } else {
+      draft.payoutUrl = "";
+      draft.ticketPayout = payout;
+    }
+  } catch (error) {
+    popup?.close();
+    if (current()) {
+      draft.payoutError = ticketCheckoutError(error, "Couldn't check payouts. Try again.");
+    }
+  } finally {
+    draft.payoutLoading = false;
+    scheduleRender();
+  }
 }
 
 function eventEditorDraft(event = {}, mode = "create") {
@@ -39701,7 +40301,7 @@ function updateEventEditorDraftField(name, value) {
   const detail = state.pages.events.detail;
   const routeKey = getCurrentRoute().routeKey;
   const mode = routeKey === ROUTE_KEY_MANAGE_EVENTS_EDIT ? "edit" : "create";
-  const draft = eventEditorDraft(detail.item || {}, mode);
+  const draft = eventEditorDraft(mode === "edit" ? detail.item || {} : {}, mode);
   const field = normalizeString(name);
   if (!field) {
     return draft;
@@ -39812,11 +40412,10 @@ function normalizeEventAddressDetails(raw = {}) {
 }
 
 function applyEventAddressDetails(details = {}, suggestion = null) {
+  const editing = getCurrentRoute().routeKey === ROUTE_KEY_MANAGE_EVENTS_EDIT;
   const draft = eventEditorDraft(
-    state.pages.events.detail.item || {},
-    getCurrentRoute().routeKey === ROUTE_KEY_MANAGE_EVENTS_EDIT
-      ? "edit"
-      : "create",
+    editing ? state.pages.events.detail.item || {} : {},
+    editing ? "edit" : "create",
   );
   const label =
     normalizeString(details.addressLine1) ||
@@ -39972,6 +40571,21 @@ function buildEventPayloadFromForm(formData) {
   if (!isFree && (!Number.isFinite(costAmount) || costAmount <= 0)) {
     throw new Error("Enter a valid event price.");
   }
+  const draft = state.pages.events.detail.editorDraft;
+  let ticketing;
+  if (draft && eventEditorUsesTickets(draft) && !isFree) {
+    const capacity = Number(formData.get("ticketCapacity"));
+    if (!Number.isSafeInteger(capacity) || capacity < 1) {
+      throw new Error("Enter a valid ticket capacity.");
+    }
+    if (ticketPriceCents(formData.get("costAmount")) === null) {
+      throw new Error("Enter a ticket price of at least $0.50.");
+    }
+    if (draft.ticketPayout?.status !== "verified" || !draft.ticketWorkspaceId) {
+      throw new Error("Verify payouts before turning on sales.");
+    }
+    ticketing = { workspaceId: draft.ticketWorkspaceId, capacity };
+  }
   return {
     title,
     imageUrl,
@@ -39988,6 +40602,7 @@ function buildEventPayloadFromForm(formData) {
     locationLng: lng,
     isFree,
     ...(isFree ? {} : { costAmount }),
+    ...(ticketing ? { ticketing } : {}),
     tags: normalizeString(formData.get("tags"))
       .split(",")
       .map((entry) => entry.trim())
@@ -40239,9 +40854,12 @@ async function loadProfilePage(userId = "", { refresh = false } = {}) {
       profileState.me = normalizedProfile;
     }
     profileState.current = normalizedProfile;
-    profileState.posts.items = (postsPayload.items || []).map(
-      normalizeFeedItem,
-    );
+    profileState.posts.items = (postsPayload.items || []).map((raw, index) => {
+      const notice = publicationNotice(raw);
+      return notice
+        ? { kind: "publication-hold", notice }
+        : normalizeFeedItem(raw, index);
+    });
     profileState.posts.nextCursor =
       normalizeString(postsPayload.nextCursor || postsPayload.cursor) || null;
     profileState.posts.loaded = true;
@@ -50076,7 +50694,7 @@ function normalizeSettingsProvider(value) {
 }
 
 function getSettingsSocialProviders() {
-  return [
+  return polisMetaPublishingScope.providers([
     {
       key: "meta",
       label: "Meta",
@@ -50113,7 +50731,7 @@ function getSettingsSocialProviders() {
       family: "AT Protocol",
       description: "Bluesky publishing with handle and app password.",
     },
-  ];
+  ]);
 }
 
 function providerLabel(provider) {
@@ -50235,12 +50853,15 @@ function normalizeSocialTarget(raw = {}) {
     connectionId: normalizeString(raw.connectionId),
     accountLabel: normalizeString(raw.accountLabel),
     providerFamily: normalizeString(raw.providerFamily),
+    publicProfileVisible: raw.publicProfileVisible === true,
+    canShowOnPublicProfile: raw.canShowOnPublicProfile === true,
+    publicProfileUrl: normalizeUrl(raw.publicProfileUrl),
   };
 }
 
 function normalizeSocialConnection(raw = {}) {
   const provider = normalizeSettingsProvider(raw.provider) || "meta";
-  return {
+  return polisMetaPublishingScope.connection(raw, {
     connectionId: normalizeString(raw.connectionId || raw.id),
     provider,
     providerLabel:
@@ -50266,7 +50887,7 @@ function normalizeSocialConnection(raw = {}) {
     ),
     createdAt: raw.createdAt || null,
     updatedAt: raw.updatedAt || null,
-  };
+  });
 }
 
 function normalizePostReviewPreferences(raw = {}) {
@@ -56897,6 +57518,7 @@ function stopPostComposerCamera({ schedule = true } = {}) {
 }
 
 function resetPostComposerPage() {
+  state.pages.create.savedMediaEditor?.controller?.abort();
   stopPostComposerCamera({ schedule: false });
   revokePostComposerPreview(state.pages.create);
   state.pages.create = createPostComposerPageState();
@@ -56941,11 +57563,25 @@ function postComposerCaptureModeConfig(key) {
 }
 
 function postComposerSelectedMaxMs(composer = state.pages.create) {
+  if (
+    composer.savedMediaEditor?.items.some(
+      (item) => item.file === composer.file,
+    ) &&
+    composer.durationMs > 0
+  )
+    return composer.durationMs;
   const config = postComposerCaptureModeConfig(composer.captureMode);
   return config.maxMs > 0 ? config.maxMs : POST_COMPOSER_MAX_VIDEO_MS;
 }
 
 function postComposerSelectedMaxLabel(composer = state.pages.create) {
+  if (
+    composer.savedMediaEditor?.items.some(
+      (item) => item.file === composer.file,
+    ) &&
+    composer.durationMs > 0
+  )
+    return `${formatComposerDuration(composer.durationMs)} source`;
   const config = postComposerCaptureModeConfig(composer.captureMode);
   return config.key === "photo"
     ? "Photo capture"
@@ -57000,7 +57636,7 @@ function updatePostComposerCoverField(field, value) {
   const composer = state.pages.create;
   const cover = normalizePostComposerCover(composer);
   const normalizedField = normalizeString(field);
-  if (!normalizedField || composer.pending) {
+  if (!normalizedField || composer.pending || composer.organization?.readOnly) {
     return;
   }
   if (normalizedField === "source") {
@@ -57126,12 +57762,16 @@ function postComposerCoverPayload(composer = state.pages.create) {
 
 async function uploadPostComposerCoverImageIfNeeded(
   composer = state.pages.create,
+  intent = null,
 ) {
   const cover = normalizePostComposerCover(composer);
   if (composer.mediaType !== "video" || cover.source !== "uploaded_image") {
     return;
   }
-  if (cover.renderedUrl || cover.renderedUploadId) {
+  if (
+    (cover.renderedUrl || cover.renderedUploadId) &&
+    (!intent || !cover.imageFile)
+  ) {
     return;
   }
   const file = cover.imageFile;
@@ -57148,21 +57788,27 @@ async function uploadPostComposerCoverImageIfNeeded(
   composer.stage = "Uploading cover";
   scheduleRender();
   try {
+    composer.assertEditorCurrent?.();
     const uploadPayload = await fetchJson("/api/uploads/create", {
       auth: true,
       method: "POST",
+      beforeRequest: composer.assertEditorCurrent,
+      ...publicationHeaders(Boolean(intent)),
       body: {
         type: "image",
+        ...publicationFields(intent),
         fileName: normalizeString(file.name) || "video-cover.jpg",
         fileSize: Number(file.size) || 0,
         contentType: normalizeString(file.type) || "image/jpeg",
       },
     });
     const upload = normalizeCreateUploadPayload(uploadPayload);
+    composer.assertEditorCurrent?.();
     if (!upload.uid || !upload.uploadUrl) {
       throw new Error("Cover upload session was incomplete.");
     }
     await uploadPostComposerFile(upload, file);
+    composer.assertEditorCurrent?.();
     const currentCover = normalizePostComposerCover(composer);
     currentCover.renderedUploadId = upload.uid;
     currentCover.renderedUrl = upload.deliveryUrl || upload.publicUrl || "";
@@ -57746,8 +58392,11 @@ function postComposerVideoDurationError(composer = state.pages.create) {
     return "";
   }
   if (!composer.durationKnown) {
+    if (savedMediaEditorCurrent(composer))
+      return "Could not verify saved video length. Close the editor or reopen this media.";
     return "Could not verify video length. Choose a different video.";
   }
+  if (savedMediaEditorCurrent(composer)) return "";
   if (Number(composer.durationMs) > POST_COMPOSER_MAX_VIDEO_MS) {
     return `Videos must be ${POST_COMPOSER_MAX_VIDEO_SECONDS / 60} minutes or shorter.`;
   }
@@ -57840,6 +58489,10 @@ async function setPostComposerFile(
   { source = "upload", durationMs = null } = {},
 ) {
   const composer = state.pages.create;
+  if (source !== "saved") {
+    composer.savedMediaEditor?.controller?.abort();
+    composer.savedMediaEditor = null;
+  }
   if (source !== "camera") {
     stopPostComposerCamera({ schedule: false });
   }
@@ -57913,7 +58566,7 @@ async function setPostComposerFile(
 function updatePostComposerField(field, value) {
   const composer = state.pages.create;
   const normalizedField = normalizeString(field);
-  if (!normalizedField || composer.pending) {
+  if (!normalizedField || composer.pending || composer.organization?.readOnly) {
     return;
   }
   if (
@@ -58935,7 +59588,7 @@ function postComposerCrosspostTargets() {
   const connections = Array.isArray(activeSocialResource().connections)
     ? activeSocialResource().connections
     : [];
-  return connections.flatMap((connection) =>
+  return connections.filter((item) => !polisMetaPublishingScope.disconnectOnly(item)).flatMap((connection) =>
     (Array.isArray(connection.targets) ? connection.targets : [])
       .map((target) => ({
         ...target,
@@ -59088,6 +59741,12 @@ function postComposerCrosspostTargetDisabledReason(
   target,
   composer = state.pages.create,
 ) {
+  const filesMedia = composer.existingContent?.mediaItems;
+  if (
+    filesMedia?.length &&
+    (filesMedia.length !== 1 || filesMedia[0].mediaType !== "image")
+  )
+    return "Files crossposting supports one image per post.";
   if (!normalizeString(target.connectionId)) {
     return "Refresh this account before publishing here.";
   }
@@ -59109,6 +59768,8 @@ function postComposerCrosspostTargetDisabledReason(
 function firstInvalidPostComposerCrosspostSelection(
   composer = state.pages.create,
 ) {
+  const retired = polisMetaPublishingScope.retiredSelection(composer);
+  if (retired) return retired;
   if (composer.organization) {
     const available = new Set(
       postComposerCrosspostTargets().map(postComposerCrosspostSelectionKey),
@@ -60321,6 +60982,12 @@ async function uploadCoalitionImageFile(target = "start", file) {
 }
 
 function postComposerErrorMessage(error) {
+  if (error?.payload?.error === "publication_moderation_reupload_required")
+    return "Select the media again to publish this post.";
+  if (error?.payload?.error === "publication_moderation_media_processing")
+    return "The video is still processing. Try again shortly.";
+  if (error?.payload?.error?.startsWith?.("publication_moderation_"))
+    return "This post cannot be published right now. Your media is still here.";
   if (error?.status === 401) {
     return "Please sign in to create posts.";
   }
@@ -60412,7 +61079,11 @@ function waitForPostComposerSaveRetry(ms) {
 
 async function preparePostComposerSaveDownload(postId, { attempts = 12 } = {}) {
   const normalizedPostId = normalizeString(postId);
-  if (!normalizedPostId) {
+  const composer = state.pages.create;
+  const current = () =>
+    state.pages.create === composer &&
+    composer.createdPostId === normalizedPostId;
+  if (!normalizedPostId || !current()) {
     return;
   }
   updatePostComposerSaveExport({
@@ -60422,10 +61093,20 @@ async function preparePostComposerSaveDownload(postId, { attempts = 12 } = {}) {
     error: "",
   });
   for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (!current()) return;
     const payload = await fetchJson(
       `/api/posts/${encodeURIComponent(normalizedPostId)}/share-assets/social-video`,
       { auth: true, method: "POST", body: {} },
     );
+    if (!current()) return;
+    const notice = publicationNotice(payload);
+    if (notice) {
+      composer.createdPostId = "";
+      composer.notice = notice;
+      composer.saveExport = createPostComposerSaveExportState();
+      scheduleRender();
+      return;
+    }
     const asset = normalizePostComposerSaveAsset(payload);
     updatePostComposerSaveExport({
       status: asset.status,
@@ -60453,6 +61134,7 @@ async function preparePostComposerSaveDownload(postId, { attempts = 12 } = {}) {
     }
     await waitForPostComposerSaveRetry(asset.retryAfterMs);
   }
+  if (!current()) return;
   updatePostComposerSaveExport({
     status: "queued",
     label: "Still preparing",
@@ -60461,10 +61143,314 @@ async function preparePostComposerSaveDownload(postId, { attempts = 12 } = {}) {
   });
 }
 
+function savedMediaEditorCurrent(composer = state.pages.create) {
+  const editor = composer.savedMediaEditor;
+  return editor?.activeOrder !== null && editor?.activeOrder !== undefined
+    ? editor.items[editor.activeOrder]
+    : null;
+}
+
+function savedMediaEditorSnapshot(composer) {
+  const cover = normalizePostComposerCover(composer);
+  return {
+    edit: structuredClone(normalizePostComposerEdit(composer)),
+    cover: {
+      ...cover,
+      imagePreviewUrl: "",
+      uploading: false,
+      error: "",
+      notice: "",
+    },
+  };
+}
+
+function savedMediaEditorSnapshotKey(snapshot) {
+  const edit = { ...snapshot.edit };
+  for (const key of [
+    "captionMode",
+    "captionGenerating",
+    "captionGenerationStage",
+    "captionGenerationError",
+    "captionGenerationModel",
+  ])
+    delete edit[key];
+  return JSON.stringify({
+    edit,
+    cover: {
+      ...snapshot.cover,
+      imageFile: snapshot.cover.imageFile
+        ? [
+            snapshot.cover.imageFile.name,
+            snapshot.cover.imageFile.size,
+            snapshot.cover.imageFile.lastModified,
+          ]
+        : null,
+      renderedUrl: "",
+    },
+  });
+}
+
+function rememberSavedMediaEditor(composer = state.pages.create) {
+  const item = savedMediaEditorCurrent(composer);
+  if (item && composer.file === item.file)
+    item.snapshot = savedMediaEditorSnapshot(composer);
+}
+
+function savedMediaEditorHasChanges(composer) {
+  const current = savedMediaEditorCurrent(composer);
+  return Boolean(
+    composer.savedMediaEditor?.items.some((item) => {
+      const snapshot =
+        item === current && composer.file === item.file
+          ? savedMediaEditorSnapshot(composer)
+          : item.snapshot;
+      return (
+        snapshot && savedMediaEditorSnapshotKey(snapshot) !== item.baseline
+      );
+    }),
+  );
+}
+
+function postComposerOrganizationAction(composer) {
+  return composer.organization?.state === "pending_approval" &&
+    savedMediaEditorHasChanges(composer)
+    ? "save"
+    : organizationPublishingPage.composerAction(composer);
+}
+
+function postComposerOrganizationActionLabel(action) {
+  return action === "approve"
+    ? "Approve and publish"
+    : action === "submit"
+      ? "Submit for approval"
+      : action === "save"
+        ? "Save edits for review"
+        : "Publish";
+}
+
+function savedMediaEditorContextCurrent(composer) {
+  const scope = currentOrganizationWorkspaceContext();
+  const author = composer.organization;
+  return (
+    state.pages.create === composer &&
+    scope?.userId === author?.userId &&
+    scope?.scopeType === author?.scopeType &&
+    scope?.scopeId === author?.scopeId &&
+    decodeRouteSegment(
+      getCurrentRoute().routeParams?.organizationDraftId || "",
+    ) === author?.draftId
+  );
+}
+
+async function openPostComposerSavedMedia(order = 0) {
+  const composer = state.pages.create;
+  if (
+    composer.pending ||
+    composer.organization?.readOnly ||
+    !savedMediaEditorContextCurrent(composer)
+  )
+    return;
+  syncPostComposerInlineTextFromDom();
+  const editor = (composer.savedMediaEditor ||= {
+    items: [],
+    activeOrder: null,
+    controller: null,
+  });
+  rememberSavedMediaEditor(composer);
+  composer.pending = true;
+  composer.error = "";
+  composer.stage = "Opening saved media";
+  editor.controller = new AbortController();
+  scheduleRender();
+  try {
+    const result = await organizationPublishingPage.editableMedia(composer);
+    if (!savedMediaEditorContextCurrent(composer)) return;
+    const previous = new Map(
+      editor.items.map((item) => [item.sourceKey, item]),
+    );
+    if (
+      editor.items.length &&
+      (editor.items.length !== result.items.length ||
+        result.items.some(
+          (item) => previous.get(item.sourceKey)?.order !== item.order,
+        ))
+    )
+      throw new Error(
+        "The saved media changed. Reopen the latest draft before editing.",
+      );
+    editor.items = result.items.map((source) => {
+      const cached = previous.get(source.sourceKey);
+      return {
+        ...source,
+        recipe: cached?.recipe || source.recipe || {},
+        originalRecipe: source.recipe || {},
+        ...(cached
+          ? {
+              file: cached.file,
+              snapshot: cached.snapshot,
+              baseline: cached.baseline,
+            }
+          : {}),
+      };
+    });
+    const item =
+      editor.items[
+        Math.max(0, Math.min(editor.items.length - 1, Number(order) || 0))
+      ];
+    if (!item.file)
+      item.file = await downloadOrganizationMediaSource(item, {
+        signal: editor.controller.signal,
+      });
+    if (!item.file.type.startsWith(`${item.mediaType}/`))
+      throw new Error(
+        "The saved media format changed. Reopen the latest draft.",
+      );
+    if (!savedMediaEditorContextCurrent(composer)) return;
+    editor.activeOrder = item.order;
+    await setPostComposerFile(item.file, {
+      source: "saved",
+      durationMs: item.durationMs,
+    });
+    if (!savedMediaEditorContextCurrent(composer)) return;
+    const seed = item.snapshot || organizationMediaEditorSeed(item.recipe);
+    composer.edit = createPostComposerEditState(seed.edit);
+    composer.cover = createPostComposerCoverState(seed.cover);
+    composer.cover.imageFile = seed.cover?.imageFile || null;
+    composer.cover.renderedUrl =
+      seed.cover?.renderedUploadId &&
+      seed.cover.renderedUploadId !== item.originalRecipe.cover?.sourceUploadId
+        ? seed.cover.renderedUrl || ""
+        : item.coverSourceUrl || seed.cover?.renderedUrl || "";
+    if (composer.cover.imageFile)
+      composer.cover.imagePreviewUrl = URL.createObjectURL(
+        composer.cover.imageFile,
+      );
+    item.durationMs = composer.durationMs;
+    item.snapshot = savedMediaEditorSnapshot(composer);
+    if (!item.baseline)
+      item.baseline = savedMediaEditorSnapshotKey(item.snapshot);
+    composer.notice = `Editing ${item.order + 1} of ${editor.items.length}. The original media is retained.`;
+  } catch (error) {
+    if (savedMediaEditorContextCurrent(composer) && error.name !== "AbortError")
+      composer.error = error.message;
+  } finally {
+    editor.controller = null;
+    if (state.pages.create === composer) {
+      composer.pending = false;
+      composer.stage = "";
+      scheduleRender();
+    }
+  }
+}
+
+function closePostComposerSavedMedia() {
+  const composer = state.pages.create;
+  if (composer.pending) return;
+  rememberSavedMediaEditor(composer);
+  revokePostComposerPreview(composer);
+  if (composer.savedMediaEditor) composer.savedMediaEditor.activeOrder = null;
+  composer.file = null;
+  composer.source = "";
+  composer.previewUrl =
+    composer.existingContent?.imageUrl ||
+    composer.existingContent?.mediaUrl ||
+    composer.existingContent?.videoUrl ||
+    "";
+  composer.mediaType = composer.existingContent?.type || "image";
+  composer.clips = [];
+  composer.durationMs = null;
+  composer.durationKnown = false;
+  composer.edit = createPostComposerEditState();
+  composer.cover = createPostComposerCoverState();
+  composer.notice =
+    "Media edits are kept in this draft review. Save or submit when ready.";
+  scheduleRender();
+}
+
+async function prepareSavedMediaEditorRecipes(composer) {
+  rememberSavedMediaEditor(composer);
+  for (const item of composer.savedMediaEditor?.items || []) {
+    if (
+      !item.snapshot ||
+      savedMediaEditorSnapshotKey(item.snapshot) === item.baseline
+    )
+      continue;
+    if (!savedMediaEditorContextCurrent(composer))
+      throw new Error("The active account changed. Reopen this draft.");
+    const editing = {
+      ...composer,
+      file: item.file,
+      mediaType: item.mediaType,
+      durationMs: item.durationMs,
+      clips: [{ durationMs: item.durationMs || 0 }],
+      edit: item.snapshot.edit,
+      cover: item.snapshot.cover,
+    };
+    editing.assertEditorCurrent = () => {
+      if (!savedMediaEditorContextCurrent(composer))
+        throw new Error("The active account changed. Reopen this draft.");
+    };
+    composer.stage = `Preparing media ${item.order + 1}`;
+    await uploadPostComposerCoverImageIfNeeded(
+      editing,
+      publicationIntent(composer, publicationModerationClient),
+    );
+    if (!savedMediaEditorContextCurrent(composer))
+      throw new Error("The active account changed. Reopen this draft.");
+    const range = postComposerTrimRange(editing);
+    const before = JSON.parse(item.baseline);
+    const after = JSON.parse(savedMediaEditorSnapshotKey(item.snapshot));
+    const changed = (predicate) =>
+      JSON.stringify(
+        Object.fromEntries(
+          Object.entries(before.edit).filter(([key]) => predicate(key)),
+        ),
+      ) !==
+      JSON.stringify(
+        Object.fromEntries(
+          Object.entries(after.edit).filter(([key]) => predicate(key)),
+        ),
+      );
+    item.recipe = organizationMediaEditorRecipe(item.recipe, {
+      changes: {
+        trim: changed((key) => key.startsWith("trim")),
+        overlay: changed(
+          (key) => key === "textOverlayEnabled" || key.startsWith("overlay"),
+        ),
+        captions: changed((key) => key.startsWith("caption")),
+        cover: JSON.stringify(before.cover) !== JSON.stringify(after.cover),
+      },
+      trim: editing.edit.trimEnabled
+        ? { startMs: Math.round(range.startMs), endMs: Math.round(range.endMs) }
+        : null,
+      editTimeline: buildPostComposerEditTimeline(editing),
+      cover: postComposerCoverPayload(editing),
+      coverFrameMs: postComposerCoverFrameMs(editing),
+    });
+    item.snapshot = savedMediaEditorSnapshot(editing);
+  }
+}
+
 function organizationComposerContent(composer, media = {}) {
   const existing = { ...(composer.existingContent || {}) };
-  if (composer.file) {
+  const savedEditor = composer.savedMediaEditor?.items.length;
+  if (savedEditor) {
     for (const key of [
+      "trim",
+      "trimStartMs",
+      "trimEndMs",
+      "editTimeline",
+      "cover",
+      "coverFrameMs",
+      "coverSpec",
+      "imageCrop",
+    ])
+      delete existing[key];
+  }
+  if (composer.file && !savedEditor) {
+    for (const key of [
+      "publicationModerationDraftId",
+      "publicationModerationCoverAssetId",
       "cfUid",
       "imageKey",
       "imageUrl",
@@ -60496,7 +61482,14 @@ function organizationComposerContent(composer, media = {}) {
   return {
     ...existing,
     ...media,
-    type: composer.mediaType,
+    type: savedEditor ? composer.existingContent.type : composer.mediaType,
+    ...(savedEditor
+      ? {
+          mediaEdits: composer.savedMediaEditor.items.map(
+            ({ order, sourceKey, recipe }) => ({ order, sourceKey, recipe }),
+          ),
+        }
+      : {}),
     description: normalizeString(composer.description),
     visibility: composer.visibility,
     audienceGroupIds:
@@ -60515,7 +61508,7 @@ function organizationComposerContent(composer, media = {}) {
 
 function textOrganizationComposerAction(formData, composer) {
   if (formData.get("organizationAction") === "save") return "save";
-  return organizationPublishingPage.composerAction(composer) || "save";
+  return postComposerOrganizationAction(composer) || "save";
 }
 
 async function submitPostComposer(formData) {
@@ -60523,6 +61516,7 @@ async function submitPostComposer(formData) {
   if (composer.pending) {
     return;
   }
+  syncPostComposerInlineTextFromDom();
   if (composer.organization?.permissions.hideAttribution)
     composer.hideActorAttribution = formData.has("hideActorAttribution");
   updatePostComposerField("description", formData.get("description"));
@@ -60601,11 +61595,16 @@ async function submitPostComposer(formData) {
   }
 
   const organizationAction = textOrganizationComposerAction(formData, composer);
-  if (composer.organization && composer.existingContent && !composer.file) {
+  if (
+    composer.organization &&
+    composer.existingContent &&
+    (!composer.file || composer.savedMediaEditor?.items.length)
+  ) {
     composer.pending = true;
     composer.error = "";
     scheduleRender();
     try {
+      await prepareSavedMediaEditorRecipes(composer);
       await organizationPublishingPage.saveComposer(
         composer,
         organizationComposerContent(composer),
@@ -60641,10 +61640,23 @@ async function submitPostComposer(formData) {
   scheduleRender();
 
   try {
+    const intent = publicationIntent(composer, publicationModerationClient);
+    const capability = publicationHeaders(publicationModerationClient);
+    const assertCurrent = () => {
+      if (
+        intent &&
+        (state.pages.create !== composer ||
+          intent.visibility !== composer.visibility ||
+          composer.file !== file)
+      )
+        throw new Error("The media or audience changed. Review and try again.");
+    };
     const uploadPayload = await fetchJson("/api/uploads/create", {
       auth: true,
       method: "POST",
+      ...capability,
       body: {
+        ...publicationFields(intent),
         type: mediaType,
         fileName,
         fileSize: Number(file.size) || 0,
@@ -60676,7 +61688,7 @@ async function submitPostComposer(formData) {
     let coverPayload = null;
     let coverFrameMs = null;
     if (mediaType === "video") {
-      await uploadPostComposerCoverImageIfNeeded(composer);
+      await uploadPostComposerCoverImageIfNeeded(composer, intent);
       coverPayload = postComposerCoverPayload(composer);
       coverFrameMs = postComposerCoverFrameMs(composer);
     }
@@ -60697,10 +61709,13 @@ async function submitPostComposer(formData) {
         : null;
     composer.stage = "Saving post details";
     scheduleRender();
+    assertCurrent();
+    const publication = publicationFields(intent, coverPayload);
     if (composer.organization) {
       await organizationPublishingPage.saveComposer(
         composer,
         organizationComposerContent(composer, {
+          ...publication,
           cfUid: upload.uid,
           ...(mediaType === "image"
             ? {
@@ -60719,7 +61734,9 @@ async function submitPostComposer(formData) {
     await fetchJson("/api/posts/metadata", {
       auth: true,
       method: "POST",
+      ...capability,
       body: {
+        ...publication,
         postId,
         uid: upload.uid,
         type: mediaType,
@@ -60744,10 +61761,17 @@ async function submitPostComposer(formData) {
     const composerMediaItems = buildComposerMediaItems(upload, mediaType);
     composer.stage = "Publishing post";
     scheduleRender();
+    assertCurrent();
+    let responseStatus;
     const createPayload = await fetchJson("/api/posts", {
       auth: true,
       method: "POST",
+      ...capability,
+      onResponseStatus: (status) => {
+        responseStatus = status;
+      },
       body: {
+        ...publication,
         ...(composerMediaItems.length
           ? { mediaItems: composerMediaItems }
           : {}),
@@ -60764,7 +61788,7 @@ async function submitPostComposer(formData) {
             }),
         postId,
         description,
-        visibility: composer.visibility,
+        visibility: intent?.visibility ?? composer.visibility,
         ...(composer.visibility === "custom" ? { audienceGroupIds } : {}),
         issueIds,
         ...(trimPayload ? { trim: trimPayload } : {}),
@@ -60781,6 +61805,12 @@ async function submitPostComposer(formData) {
           : {}),
       },
     });
+    const notice = publicationNotice(createPayload, responseStatus);
+    if (notice) {
+      composer.notice = notice;
+      showToast(notice);
+      return;
+    }
     composer.createdPostId =
       normalizeString(
         createPayload.postId ||
@@ -60795,7 +61825,13 @@ async function submitPostComposer(formData) {
           : "Post published.";
     showToast(composer.notice);
     if (mediaType === "video" && composer.saveToDevice) {
-      preparePostComposerSaveDownload(composer.createdPostId).catch((error) => {
+      const downloadId = composer.createdPostId;
+      preparePostComposerSaveDownload(downloadId).catch((error) => {
+        if (
+          state.pages.create !== composer ||
+          composer.createdPostId !== downloadId
+        )
+          return;
         updatePostComposerSaveExport({
           status: "failed",
           label: "Save copy failed",
@@ -62422,6 +63458,8 @@ async function loadSettingsSocialConnections({ refresh = false } = {}) {
   if (social.loaded && !refresh) {
     return;
   }
+  const availability = {};
+  social.availability = availability;
   social.loading = true;
   social.error = "";
   scheduleRender();
@@ -62432,6 +63470,7 @@ async function loadSettingsSocialConnections({ refresh = false } = {}) {
       social.organizationName = workspace.displayName;
     }
     const payload = await fetchJson(apiBase, { auth: true });
+    availability.providers = payload.providerAvailability;
     social.connections = readArrayPayload(payload, ["connections"])
       .map(normalizeSocialConnection)
       .filter((connection) => connection.connectionId || connection.provider);
@@ -63368,6 +64407,10 @@ function findSettingsConnection(provider) {
 
 async function startSettingsSocialConnection(provider, options = {}) {
   const normalizedProvider = normalizeSettingsProvider(provider);
+  if (normalizedProvider === "threads" && !polisMetaPublishingScope.isOrganization()) {
+    showToast("Connect Threads from an organization workspace.");
+    return;
+  }
   if (!normalizedProvider) {
     showToast("Choose a provider to connect.");
     return;
@@ -63377,6 +64420,15 @@ async function startSettingsSocialConnection(provider, options = {}) {
     typeof options.allowCrosspostMentions === "boolean"
       ? options.allowCrosspostMentions
       : true;
+  const request = polisMetaPublishingScope.startRequest(
+    normalizedProvider,
+    options.connectionId,
+    allowCrosspostMentions,
+  );
+  if (request.message) {
+    showToast(request.message);
+    return;
+  }
   if (normalizedProvider === "bluesky" && !options.forceOAuth) {
     social.manualProvider = "bluesky";
     scheduleRender();
@@ -63391,7 +64443,7 @@ async function startSettingsSocialConnection(provider, options = {}) {
       {
         auth: true,
         method: "POST",
-        body: { allowCrosspostMentions },
+        body: request.body,
       },
     );
     const connectMode = normalizeString(payload.connectMode);
@@ -63405,7 +64457,8 @@ async function startSettingsSocialConnection(provider, options = {}) {
     }
     window.location.assign(authorizationUrl);
   } catch (error) {
-    social.error = settingsErrorMessage(error, "Connection start failed.");
+    social.error = polisMetaPublishingScope.startError(social, normalizedProvider, error) ||
+      settingsErrorMessage(error, "Connection start failed.");
     showToast(social.error);
   } finally {
     social.actionPendingKey = "";
@@ -63504,6 +64557,61 @@ async function updateSettingsSocialConsent(connectionId, allow) {
   } finally {
     social.actionPendingKey = "";
     scheduleRender();
+  }
+}
+
+async function updateSettingsSocialPublicTarget(
+  connectionId,
+  targetId,
+  visible,
+) {
+  const scope = currentOrganizationWorkspaceContext();
+  const social = activeSocialResource();
+  if (
+    scope?.scopeType !== "coalition" ||
+    !social.canManage ||
+    social.actionPendingKey
+  )
+    return;
+  const connection = social.connections.find(
+    (item) => item.connectionId === connectionId,
+  );
+  const target = connection?.targets.find((item) => item.targetId === targetId);
+  if (!target?.canShowOnPublicProfile) return;
+  const ids = connection.targets
+    .filter((item) =>
+      item.targetId === targetId ? visible : item.publicProfileVisible,
+    )
+    .map((item) => item.targetId);
+  const apiBase = activeSocialApiBase();
+  const isCurrent = () =>
+    activeSocialResource() === social &&
+    currentOrganizationWorkspaceContext()?.userId === scope.userId;
+  social.actionPendingKey = `public-profile:${connectionId}:${targetId}`;
+  social.error = "";
+  scheduleRender();
+  try {
+    await fetchJson(`${apiBase}/${encodeURIComponent(connectionId)}`, {
+      auth: true,
+      method: "PATCH",
+      body: { publicProfileTargetIds: ids },
+    });
+    publicCoalitionProfile.invalidate(scope.scopeId);
+    if (!isCurrent()) return;
+    showToast(
+      visible ? "Public profile link added." : "Public profile link removed.",
+    );
+    await loadSettingsSocialConnections({ refresh: true });
+  } catch (error) {
+    if (!isCurrent()) return;
+    social.error = settingsErrorMessage(
+      error,
+      "Public profile link update failed.",
+    );
+    showToast(social.error);
+  } finally {
+    social.actionPendingKey = "";
+    if (isCurrent()) scheduleRender();
   }
 }
 
@@ -64074,6 +65182,10 @@ async function loadCurrentRoute({ refresh = false } = {}) {
     scheduleRender();
     return;
   }
+  if (routeKey === ROUTE_KEY_PUBLIC_COALITION_PROFILE) {
+    await publicCoalitionProfile.load();
+    return;
+  }
   if (routeKey === ROUTE_KEY_CREATE) {
     await loadPostComposerPage({ refresh });
     return;
@@ -64298,6 +65410,13 @@ async function loadCurrentRoute({ refresh = false } = {}) {
       await loadEventDetail(route.routeParams.eventId, { refresh });
     } else {
       scheduleRender();
+    }
+    if (routeKey === ROUTE_KEY_MANAGE_EVENTS_EDIT) {
+      const event = state.pages.events.detail.item;
+      if (event?.eventId === route.routeParams.eventId) {
+        const draft = eventEditorDraft(event, "edit");
+        if (eventEditorUsesTickets(draft)) await loadEventPayouts(draft);
+      }
     }
     return;
   }
@@ -64969,6 +66088,7 @@ function crosspostStatusTone(status = "") {
 function canRetryCrosspostJob(job = {}) {
   const status = normalizeString(job.status).toLowerCase();
   return Boolean(
+    !polisMetaPublishingScope.linkedInstagram(job.provider, job.targetKind, job.targetId) &&
     job.retryEligible !== false &&
       ["failed", "canceled", "cancelled"].includes(status),
   );
@@ -66431,29 +67551,6 @@ function renderFeedPostIssueTags(item, { compact = false } = {}) {
   </div>`;
 }
 
-function renderPostMediaUsageBadges(mediaItem) {
-  const badges = visibleMediaUsageBadges(
-    mediaItem || {},
-    window.location.origin,
-  ).slice(0, 4);
-  if (!badges.length) {
-    return "";
-  }
-  return `<div class="shared-feed-post__provenance" data-playback-control="1" aria-label="Published posts using this media">
-    ${badges
-      .map((badge) => {
-        const badgeUrl = normalizeUrl(badge.badgeUrl);
-        const content = `${
-          badgeUrl ? `<img src="${escapeHtml(badgeUrl)}" alt="" />` : ""
-        }<span>${escapeHtml(badge.label)}</span>`;
-        return badge.path
-          ? `<a href="${escapeHtml(badge.path)}" aria-label="View published post by ${escapeHtml(badge.label)}">${content}</a>`
-          : `<span class="shared-feed-post__provenance-badge">${content}</span>`;
-      })
-      .join("")}
-  </div>`;
-}
-
 function renderPostCarouselControls(item, mediaIndex, mediaCount) {
   if (mediaCount < 2) {
     return "";
@@ -66525,11 +67622,16 @@ function renderPostItem(item, index) {
     item.authorDisplayName.slice(0, 1).toUpperCase() || "P",
   );
   const followBadge =
-    item.authorUserId && !item.isFollowing
-      ? `<button class="shared-feed-avatar__follow" data-action="follow-author" data-post-id="${escapeHtml(item.postId)}" aria-label="Follow ${escapeHtml(item.authorDisplayName)}">+</button>`
+    (item.authorUserId || item.authorCoalitionId) && !item.isFollowing
+      ? `<button class="shared-feed-avatar__follow" data-action="follow-author" data-post-id="${escapeHtml(item.postId)}" aria-label="Follow ${escapeHtml(item.authorDisplayName)}"${disabledAttr(item.authorCoalitionId && publicCoalitionProfile.isFollowPending(item.authorCoalitionId))}>+</button>`
       : "";
+  const authorProfileAction = item.authorCoalitionId
+    ? `data-action="post-author-coalition" data-post-id="${escapeHtml(item.postId)}"`
+    : `data-action="profile" data-user-id="${escapeHtml(item.authorUserId)}"`;
   const mediaMarkup =
-    mediaType === "image" && imageSource
+    item.voterGuideAttachment
+      ? renderVoterGuidePostCard(item.voterGuideAttachment)
+      : mediaType === "image" && imageSource
       ? `<img class="shared-feed-post__image" src="${escapeHtml(imageSource)}" alt="${escapeHtml(mediaItem.altText || item.previewTitle || item.caption || item.authorDisplayName)}" loading="${index < 2 ? "eager" : "lazy"}"${postMediaCropAttributes(mediaItem)} />`
       : hasVideoMedia
         ? `<video
@@ -66587,14 +67689,13 @@ function renderPostItem(item, index) {
       <div class="shared-feed-post__frame${isCarousel ? " shared-feed-post__frame--carousel" : ""}"${hasVideoMedia ? ' data-action="toggle-play"' : ""} data-post-id="${escapeHtml(item.postId)}"${isCarousel ? ` data-post-carousel tabindex="0" role="region" aria-roledescription="carousel" aria-label="Post media carousel, item ${mediaIndex + 1} of ${mediaItems.length}"` : ""}>
         ${mediaMarkup}
         <div class="shared-feed-post__overlay shared-feed-post__overlay--gradient${isExpanded ? " is-expanded" : ""}"></div>
-        ${renderPostMediaUsageBadges(mediaItem)}
         ${renderPostCarouselControls(item, mediaIndex, mediaItems.length)}
         <div class="shared-feed-post__overlay shared-feed-post__overlay--chrome">
           ${duration}
           <div class="shared-feed-post__content">
             <div class="shared-feed-post__copy" data-playback-control="1">
               <div class="shared-feed-post__author-block">
-                <button class="shared-feed-post__author" data-action="profile" data-user-id="${escapeHtml(item.authorUserId)}">${escapeHtml(item.authorDisplayName)}</button>
+                <button class="shared-feed-post__author" ${authorProfileAction}>${escapeHtml(item.authorDisplayName)}</button>
                 ${
                   authorMeta
                     ? `<div class="shared-feed-post__author-meta">${authorMeta}</div>`
@@ -66614,7 +67715,7 @@ function renderPostItem(item, index) {
           </div>
           <div class="shared-feed-post__actions" data-playback-control="1">
             <div class="shared-feed-avatar">
-              <button class="shared-feed-avatar__button" data-action="profile" data-user-id="${escapeHtml(item.authorUserId)}">
+              <button class="shared-feed-avatar__button" ${authorProfileAction} aria-label="View ${escapeHtml(item.authorDisplayName)}">
                 ${
                   item.authorAvatarUrl
                     ? `<img src="${escapeHtml(item.authorAvatarUrl)}" alt="${escapeHtml(item.authorDisplayName)}" />`
@@ -66683,6 +67784,20 @@ function renderPostItem(item, index) {
       </div>
     </div>
   </article>`;
+}
+
+function renderVoterGuidePostCard(guide) {
+  const href = "/voter-guide?" + new URLSearchParams({
+    id: guide.publicId, revision: String(guide.revision),
+  });
+  return `<a class="shared-feed-voter-guide" href="${escapeHtml(href)}">
+    <img src="${escapeHtml(civicGuideCoverUrl)}" alt="">
+    <span class="shared-feed-voter-guide__copy">
+      <span>Voter guide</span>
+      <strong>${escapeHtml(guide.title)}</strong>
+      <span>${escapeHtml([guide.publisherName, "Revision " + guide.revision].filter(Boolean).join(" · "))}</span>
+    </span>
+  </a>`;
 }
 
 function renderEventItem(item, index) {
@@ -68964,7 +70079,7 @@ function renderPostComposerTimeline(composer) {
         <span>Timeline</span>
         <strong>${escapeHtml(durationMs ? formatComposerDuration(durationMs) : "0:00")} / ${escapeHtml(modeLabel)}</strong>
       </div>
-      ${composer.file ? `<button class="shared-feed-chip" type="button" data-action="post-composer-clear-media"${disabledAttr(composer.pending)}>${renderIcon("trash")} <span>Delete clip</span></button>` : ""}
+      ${composer.file && !savedMediaEditorCurrent(composer) ? `<button class="shared-feed-chip" type="button" data-action="post-composer-clear-media"${disabledAttr(composer.pending)}>${renderIcon("trash")} <span>Delete clip</span></button>` : ""}
     </div>
     <i class="shared-create-timeline__track"><b style="width:${escapeHtml(progress.toFixed(2))}%"></b></i>
     ${
@@ -69095,6 +70210,84 @@ function renderPostComposerTextPreviewOverlay(composer) {
     `--overlay-bg:${escapeHtml(hasFill || "#000000")}`,
   ].join(";");
   return `<span class="shared-create-text-overlay${hasFill ? " has-fill" : ""}" style="${style}">${escapeHtml(overlay.text)}</span>`;
+}
+
+function syncPostComposerInlineTextFromDom() {
+  for (const name of [
+    "cover.titleText",
+    "edit.overlayText",
+    "edit.captionText",
+    "teleprompter.script",
+  ]) {
+    const field = root?.querySelector(`[data-create-field="${name}"]`);
+    if (field && !field.disabled) updatePostComposerField(name, field.value);
+  }
+}
+
+/** Update text previews without replacing the input being edited or its next action target. */
+function syncPostComposerInlineTextDom(fieldName) {
+  if (
+    ![
+      "cover.titleText",
+      "edit.overlayText",
+      "edit.captionText",
+      "teleprompter.script",
+    ].includes(fieldName)
+  )
+    return false;
+  const composer = state.pages.create;
+  if (composer.organization && !composer.pending) {
+    const primary = root?.querySelector(
+      'button[type="submit"][name="organizationAction"].shared-feed-chip--primary',
+    );
+    if (primary) {
+      primary.value = postComposerOrganizationAction(composer);
+      primary.textContent = postComposerOrganizationActionLabel(primary.value);
+    }
+  }
+  const overlay = (parentSelector, selector, markup) => {
+    const parent = root?.querySelector(parentSelector);
+    const previous = parent?.querySelector(selector);
+    if (previous) previous.outerHTML = markup;
+    else if (markup) parent?.insertAdjacentHTML("beforeend", markup);
+  };
+  if (fieldName === "cover.titleText")
+    overlay(
+      ".shared-create-cover-preview",
+      ".shared-create-cover-overlay",
+      renderPostComposerCoverOverlay(normalizePostComposerCover(composer)),
+    );
+  if (fieldName === "edit.overlayText")
+    overlay(
+      ".shared-create-preview-frame",
+      ".shared-create-text-overlay",
+      renderPostComposerTextPreviewOverlay(composer),
+    );
+  if (fieldName === "edit.captionText") {
+    overlay(
+      ".shared-create-preview-frame",
+      ".shared-create-caption-overlay",
+      renderPostComposerCaptionPreviewOverlay(composer),
+    );
+    overlay(
+      ".shared-create-caption-transcript",
+      ".shared-create-caption-rows, .shared-create-caption-empty",
+      renderPostComposerCaptionRows(composer),
+    );
+  }
+  if (fieldName === "teleprompter.script") {
+    const teleprompter = normalizePostComposerTeleprompter(composer);
+    const enabled = root?.querySelector(
+      '[data-create-field="teleprompter.enabled"]',
+    );
+    if (enabled) enabled.checked = teleprompter.enabled;
+    overlay(
+      ".shared-create-camera",
+      ".shared-create-teleprompter-overlay",
+      renderPostComposerTeleprompterOverlay(composer),
+    );
+  }
+  return true;
 }
 
 function renderPostComposerCaptionRows(composer) {
@@ -69567,6 +70760,7 @@ function postComposerVisibilityCopy(visibility) {
 }
 
 function renderPostComposerTopicChips(composer) {
+  const pending = composer.pending || composer.organization?.readOnly;
   const issueIds = readPostComposerIssueIds(composer.issueIds);
   const issueMap = postComposerIssueMap(composer);
   if (!issueIds.length) {
@@ -69574,7 +70768,7 @@ function renderPostComposerTopicChips(composer) {
       <span>${renderIcon("tag")}</span>
       <div>
         <p>Add up to ${escapeHtml(formatCount(POST_COMPOSER_MAX_HASHTAGS))} issue tags so the post lands in the right civic context.</p>
-        <button class="shared-feed-chip shared-feed-chip--primary" type="button" data-action="post-composer-topic-picker-toggle" data-open="true"${disabledAttr(composer.pending)}>${renderIcon("search")} <span>Choose topics</span></button>
+        <button class="shared-feed-chip shared-feed-chip--primary" type="button" data-action="post-composer-topic-picker-toggle" data-open="true"${disabledAttr(pending)}>${renderIcon("search")} <span>Choose topics</span></button>
       </div>
     </div>`;
   }
@@ -69583,7 +70777,7 @@ function renderPostComposerTopicChips(composer) {
       .map((issueId) => {
         const issue = issueMap.get(issueId);
         const label = issue?.label || humanizeLabel(issueId) || issueId;
-        return `<button class="shared-create-topic-chip" type="button" data-action="post-composer-topic-remove" data-issue-id="${escapeHtml(issueId)}"${disabledAttr(composer.pending)} title="${escapeHtml(`Remove ${label}`)}">
+        return `<button class="shared-create-topic-chip" type="button" data-action="post-composer-topic-remove" data-issue-id="${escapeHtml(issueId)}"${disabledAttr(pending)} title="${escapeHtml(`Remove ${label}`)}">
           ${renderIcon("tag")} <span>${escapeHtml(label)}</span> <small>${renderIcon("close")}</small>
         </button>`;
       })
@@ -69838,7 +71032,9 @@ function renderPostComposerOptionsPanel(composer, pending) {
         title: "Save to this device",
         copy: saveAvailable
           ? "Prepare a watermarked video download after publishing."
-          : "Available after adding a video.",
+          : composer.organization
+            ? "Available for personal video posts."
+            : "Available after adding a video.",
         icon: "download",
         pending,
         disabled: !saveAvailable,
@@ -69973,13 +71169,14 @@ function renderPostComposerYouTubeFields(composer, pending) {
 }
 
 function renderPostComposerCrosspostPanel(composer) {
+  const pending = composer.pending || composer.organization?.readOnly;
   const visibility = normalizePostComposerVisibility(composer.visibility);
   const social = activeSocialResource();
   const crosspost = composer.organization
     ? { item: null }
     : state.pages.settings.crosspost;
   const connections = Array.isArray(social.connections)
-    ? social.connections
+    ? social.connections.filter((item) => !polisMetaPublishingScope.disconnectOnly(item))
     : [];
   const targets = postComposerCrosspostTargets();
   const selectedTargets = postComposerSelectedCrosspostTargets(composer);
@@ -69995,7 +71192,7 @@ function renderPostComposerCrosspostPanel(composer) {
   const invalidSelection = firstInvalidPostComposerCrosspostSelection(composer);
   let statusTitle = "Connect accounts";
   let statusCopy =
-    "Share to Instagram, Threads, YouTube, and other connected services from the app review flow.";
+    "Choose a connected account to share this post from Polis.";
   let tone = "setup";
   if (visibility !== "public") {
     statusTitle = "Crossposting unavailable";
@@ -70039,7 +71236,7 @@ function renderPostComposerCrosspostPanel(composer) {
     }
     ${
       invalidSelection
-        ? `<div class="shared-create-inline-status is-error">${escapeHtml(`${invalidSelection.target.label || "Publish target"}: ${invalidSelection.reason}`)}${composer.organization ? '<button class="shared-feed-chip" type="button" data-action="post-composer-clear-unavailable-crossposts">Remove unavailable selections</button>' : ""}</div>`
+        ? `<div class="shared-create-inline-status is-error">${escapeHtml(`${invalidSelection.target.label || "Publish target"}: ${invalidSelection.reason}`)}${composer.organization || invalidSelection.retiredScope ? '<button class="shared-feed-chip" type="button" data-action="post-composer-clear-unavailable-crossposts">Remove unavailable selections</button>' : ""}</div>`
         : ""
     }
     ${
@@ -70052,11 +71249,7 @@ function renderPostComposerCrosspostPanel(composer) {
         ? `<div class="shared-create-crosspost-targets">
             ${targets
               .map((target) =>
-                renderPostComposerCrosspostTarget(
-                  target,
-                  composer,
-                  composer.pending,
-                ),
+                renderPostComposerCrosspostTarget(target, composer, pending),
               )
               .join("")}
           </div>`
@@ -70070,7 +71263,8 @@ function renderPostComposerCrosspostPanel(composer) {
         ? '<div class="shared-create-inline-status">No publishing targets are synced yet. Connect or refresh an account to make targets selectable.</div>'
         : ""
     }
-    ${renderPostComposerYouTubeFields(composer, composer.pending)}
+    ${polisMetaPublishingScope.instagramSummary(selectedTargets, composer)}
+    ${renderPostComposerYouTubeFields(composer, pending)}
     ${
       !postComposerHasSelectedYouTubeTarget(composer) &&
       (defaults.youtubeTitle || defaults.youtubePrivacy)
@@ -70106,16 +71300,38 @@ function renderPostComposerReviewPanel(composer, pending) {
   </div>`;
 }
 
+function renderPostComposerSavedMediaControls(composer, pending) {
+  if (
+    !composer.organization?.draftId ||
+    !composer.existingContent ||
+    composer.organization.readOnly
+  )
+    return "";
+  const editor = composer.savedMediaEditor;
+  const items = editor?.items.length
+    ? editor.items
+    : composer.existingContent.mediaItems?.length
+      ? composer.existingContent.mediaItems
+      : [{ mediaType: composer.existingContent.type || "image" }];
+  return `<section class="shared-create-saved-media"><strong>Saved media editor</strong><p>Open an item to edit this post. Original media and collection order are retained.</p><div class="shared-create-actions" role="group" aria-label="Saved media editor targets">${items.map((item, order) => `<button class="shared-feed-chip${editor?.activeOrder === order ? " shared-feed-chip--primary" : ""}" type="button" data-action="post-composer-saved-media-open" data-media-order="${order}" aria-pressed="${editor?.activeOrder === order}"${disabledAttr(pending)}>Edit media ${order + 1}: ${escapeHtml(item.mediaType === "video" ? "Video" : "Image")}</button>`).join("")}</div></section>`;
+}
+
 function renderPostComposerPage() {
   const composer = state.pages.create;
+  if (currentOrganizationWorkspaceContext() && !composer.organization) {
+    return `<section class="shared-page shared-create-page">${renderTopChrome()}<div class="shared-page__content">${composer.error ? `<div class="shared-page__error" role="alert">${escapeHtml(composer.error)}<button class="shared-feed-chip" type="button" data-action="refresh-current-route">Try again</button></div>` : '<div class="shared-page__loading" role="status">Checking organization access…</div>'}</div></section>`;
+  }
   const fileName = normalizeString(composer.file?.name);
   const fileSize = formatComposerFileSize(composer.file?.size);
   const hasMedia = Boolean(composer.file || composer.existingContent);
   const pending = composer.pending || composer.organization?.readOnly;
   const mediaLocked =
-    pending || Boolean(composer.existingContent?.mediaItems?.length);
-  const organizationAction =
-    organizationPublishingPage.composerAction(composer);
+    pending ||
+    Boolean(
+      composer.existingContent?.mediaItems?.length ||
+        composer.savedMediaEditor?.items.length,
+    );
+  const organizationAction = postComposerOrganizationAction(composer);
   const camera = composer.camera;
   const mediaTypeLabel = postComposerMediaLabel(composer.mediaType);
   const durationLabel =
@@ -70152,6 +71368,7 @@ function renderPostComposerPage() {
       </section>
       <form class="shared-create-layout" data-route-form="post-create">
         <section class="shared-create-panel shared-create-panel--media">
+          ${renderPostComposerSavedMediaControls(composer, pending)}
           ${mediaLocked ? "" : renderPostComposerCaptureModeStrip(composer)}
           <fieldset class="shared-create-source-row" style="border:0;padding:0;min-width:0"${disabledAttr(mediaLocked)}>
             <label class="shared-feed-chip shared-create-file-chip${pending || camera.active ? " is-disabled" : ""}">
@@ -70174,14 +71391,14 @@ function renderPostComposerPage() {
             </div>
             ${
               composer.file
-                ? `<button class="shared-feed-chip" type="button" data-action="post-composer-clear-media"${disabledAttr(pending)}>${renderIcon("close")} <span>Remove</span></button>`
+                ? `<button class="shared-feed-chip" type="button" data-action="${savedMediaEditorCurrent(composer) ? "post-composer-saved-media-close" : "post-composer-clear-media"}"${disabledAttr(pending)}>${renderIcon("close")} <span>${savedMediaEditorCurrent(composer) ? "Close editor" : "Remove"}</span></button>`
                 : ""
             }
           </div>
           ${composer.existingContent && !composer.file ? "" : `${renderPostComposerTimeline(composer)}${renderPostComposerTrimPanel(composer, pending)}${renderPostComposerCaptionsPanel(composer, pending)}${renderPostComposerTextOverlayPanel(composer, pending)}${renderPostComposerCoverPanel(composer, pending)}`}
           <div class="shared-create-upload-note">
             <span>${renderIcon("shield")}</span>
-            <p>Media publishes through the same upload and post pipeline as the mobile app.</p>
+            <p>${composer.savedMediaEditor?.items.length ? "Media edits apply to this draft. Save or submit the reviewed post when ready; the original media is retained." : composer.existingContent && !composer.organization?.readOnly ? "Open saved media in the editor to adjust this post without uploading the original again." : composer.existingContent?.mediaItems?.length ? "Create a revision to edit published media. Failed source media must be updated in Files before creating a new draft." : "Media publishes through the same upload and post pipeline as the mobile app."}</p>
           </div>
           ${composer.existingContent && !composer.file ? "" : renderPostComposerTeleprompterPanel(composer, pending)}
         </section>
@@ -70203,7 +71420,7 @@ function renderPostComposerPage() {
           }
           <div class="shared-create-actions">
             ${composer.organization ? `<button class="shared-feed-chip" type="submit" name="organizationAction" value="save"${disabledAttr(!canPublish)}>Save draft</button>` : ""}
-            <button class="shared-feed-chip shared-feed-chip--primary" type="submit" name="organizationAction" value="${escapeHtml(organizationAction)}"${disabledAttr(!canPublish || (composer.organization && !organizationAction))}>${escapeHtml(composer.pending ? composer.stage || "Saving…" : composer.organization ? (organizationAction === "approve" ? "Approve and publish" : organizationAction === "submit" ? "Submit for approval" : "Publish") : `Publish ${hasMedia ? mediaTypeLabel : "post"}`)}</button>
+            <button class="shared-feed-chip shared-feed-chip--primary" type="submit" name="organizationAction" value="${escapeHtml(organizationAction)}"${disabledAttr(!canPublish || (composer.organization && !organizationAction))}>${escapeHtml(composer.pending ? composer.stage || "Saving…" : composer.organization ? postComposerOrganizationActionLabel(organizationAction) : `Publish ${hasMedia ? mediaTypeLabel : "post"}`)}</button>
             ${composer.organization ? organizationPublishingPage.renderDraftActions(composer) : ""}
             ${
               createdRoute
@@ -73200,6 +74417,7 @@ function renderMediaThumbnailGrid(
     getMediaUrl,
     getAltText,
     getOverlayText,
+    getOverlayRoute,
     getPlaceholderLabel,
     getDetailAction,
     getCornerAction,
@@ -73217,9 +74435,12 @@ function renderMediaThumbnailGrid(
 
   return `<div class="shared-media-grid${normalizedGridClassName ? ` ${escapeHtml(normalizedGridClassName)}` : ""}">${items
     .map((item) => {
+      if (item.kind === "publication-hold")
+        return `<article class="shared-media-tile"><span role="status">${escapeHtml(item.notice)}</span></article>`;
       const route = normalizeString(getRoute?.(item));
       const mediaUrl = normalizeUrl(getMediaUrl?.(item));
       const overlayText = normalizeString(getOverlayText?.(item));
+      const overlayRoute = normalizeString(getOverlayRoute?.(item));
       const altText = normalizeString(getAltText?.(item)) || "Media item";
       const overlayIsBare =
         typeof isOverlayBare === "function" ? isOverlayBare(item) : overlayBare;
@@ -73279,23 +74500,26 @@ function renderMediaThumbnailGrid(
         altText.slice(0, 1).toUpperCase() ||
         "M";
 
+      const overlayClass = `shared-media-tile__overlay${overlayIsBare ? " shared-media-tile__overlay--bare" : ""}${detailActionHtml ? " shared-media-tile__overlay--has-action" : ""}${engagementActionHtml ? " shared-media-tile__overlay--has-engagement" : ""}`;
+      const overlay = overlayText
+        ? overlayRoute
+          ? `<a class="${overlayClass} shared-media-tile__author" href="${escapeHtml(overlayRoute)}" data-action="navigate" data-route="${escapeHtml(overlayRoute)}">${escapeHtml(overlayText)}</a>`
+          : `<span class="${overlayClass}">${escapeHtml(overlayText)}</span>`
+        : "";
       const tile = `<button class="shared-media-tile" type="button" data-action="navigate" data-route="${escapeHtml(route)}" aria-label="${escapeHtml(altText)}">
         ${
           mediaUrl
             ? `<img class="shared-media-tile__image" src="${escapeHtml(mediaUrl)}" alt="${escapeHtml(altText)}" loading="lazy" />`
             : `<div class="shared-media-tile__placeholder" aria-hidden="true">${escapeHtml(placeholderLabel)}</div>`
         }
-        ${
-          overlayText
-            ? `<span class="shared-media-tile__overlay${overlayIsBare ? " shared-media-tile__overlay--bare" : ""}${detailActionHtml ? " shared-media-tile__overlay--has-action" : ""}${engagementActionHtml ? " shared-media-tile__overlay--has-engagement" : ""}">${escapeHtml(overlayText)}</span>`
-            : ""
-        }
+        ${overlayRoute ? "" : overlay}
       </button>`;
-      return detailActionHtml ||
+      return overlayRoute ||
+        detailActionHtml ||
         cornerActionHtml ||
         engagementActionHtml ||
         supplementalHtml
-        ? `<article class="shared-media-tile-shell">${tile}${cornerActionHtml}${supplementalHtml ? `<div class="shared-media-tile__supplemental">${supplementalHtml}</div>` : ""}<div class="shared-media-tile__actions">${detailActionHtml}</div>${engagementActionHtml}</article>`
+        ? `<article class="shared-media-tile-shell">${tile}${overlayRoute ? overlay : ""}${cornerActionHtml}${supplementalHtml ? `<div class="shared-media-tile__supplemental">${supplementalHtml}</div>` : ""}<div class="shared-media-tile__actions">${detailActionHtml}</div>${engagementActionHtml}</article>`
         : tile;
     })
     .join("")}</div>`;
@@ -73863,6 +75087,10 @@ function renderFeedOverviewPage() {
           }
           return item.authorDisplayName || item.previewTitle || "Post";
         },
+        getOverlayRoute: (item) =>
+          item.authorCoalitionId
+            ? publicCoalitionProfilePath(item.authorCoalitionId)
+            : "",
         getCornerAction: (item) =>
           item.kind === "post" && item.postId
             ? {
@@ -75023,7 +76251,64 @@ function persistCandidateCollapsedPartyGroups() {
   }
 }
 
+function renderCertificationTiming(timing) {
+  if (!timing) return "";
+  const milestone =
+    timing.milestone === "results_declaration"
+      ? "Results declaration"
+      : "Certification";
+  const prefix = timing.overdue
+    ? `${milestone} still unverified · expected`
+    : `${milestone} expected`;
+  const date = `<time datetime="${escapeHtml(timing.expectedDate)}">${escapeHtml(formatCalendarDate(timing.expectedDate))}</time>`;
+  const note = `${escapeHtml(prefix)} ${date} · ${escapeHtml(timing.sourceLabel)}`;
+  return timing.sourceUrl
+    ? `<a href="${escapeHtml(timing.sourceUrl)}" target="_blank" rel="noopener noreferrer">${note}</a>`
+    : `<span>${note}</span>`;
+}
+
+function renderCandidateDirectoryStatus(item) {
+  const label = CANDIDATE_DIRECTORY_STATUS_LABELS.get(item.directoryStatus);
+  if (!label) return "";
+  const jurisdiction = candidateDirectoryJurisdictionLabels.get(
+    item.jurisdiction,
+  );
+  const updated = formatCalendarDate(item.sourceAsOf);
+  const effective = formatCalendarDate(item.effectiveAt);
+  const raceCall = item.raceCall;
+  return `<div class="shared-card__meta shared-candidate-directory-status">
+    <strong>${escapeHtml(label)}</strong>
+    ${jurisdiction && item.jurisdiction !== "US" ? `<span>${escapeHtml(jurisdiction)}</span>` : ""}
+    ${renderCertificationTiming(item.certificationTiming)}
+    ${effective ? `<span>Effective ${escapeHtml(effective)}</span>` : ""}
+    <span>${escapeHtml(candidateDirectoryHealthLabel(item.sourceHealth))}</span>
+    ${item.sourceUrl ? `<a href="${escapeHtml(item.sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.sourceName || "View source")}</a>` : ""}
+    ${
+      raceCall
+        ? `<a href="${escapeHtml(raceCall.sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(raceCall.sourceName)}</a>
+           ${raceCall.calledAt ? `<span>${escapeHtml(formatCalendarDate(raceCall.calledAt))}</span>` : ""}`
+        : updated && !item.sourceHealth
+          ? `<span>Source as of ${escapeHtml(updated)}</span>`
+          : ""
+    }
+  </div>`;
+}
+
 function renderCandidatePreviewCard(candidate, currentPath) {
+  if (candidate.directoryStatus === "vacant") {
+    const districtLabel = candidateDisplayDistrictLabel(candidate);
+    return `<article class="shared-card shared-card--candidate-preview">
+      <div class="shared-card__body shared-card__body--candidate-preview">
+        <h3>${escapeHtml(candidate.officeTitle || candidate.displayName)}</h3>
+        ${districtLabel ? `<div class="shared-card__meta">${escapeHtml(districtLabel)}</div>` : ""}
+        ${renderCandidateDirectoryStatus(candidate)}
+      </div>
+    </article>`;
+  }
+  const sourceOnly =
+    candidate.directoryStatus &&
+    candidate.kind === "raceCandidate" &&
+    !resolveCandidateEntityId(candidate);
   const followTarget = resolveCandidateFollowTarget(candidate);
   const partyToken = normalizedCandidatePartyToken(candidate);
   const partyLabel = candidatePartyLabelForKey(partyToken || "UNK", candidate);
@@ -75042,7 +76327,12 @@ function renderCandidatePreviewCard(candidate, currentPath) {
         ${districtLabel ? `<span>${escapeHtml(districtLabel)}</span>` : ""}
       </div>
       <h3>${escapeHtml(partyToken ? `${candidate.displayName} (${partyToken})` : candidate.displayName)}</h3>
-      <p class="shared-card__summary">${escapeHtml(candidate.bio || (candidate.kind === "official" ? "Open the official profile to see office details and the report card." : candidate.kind === "raceCandidate" ? "Open the auto-generated profile to see election details and any linked Polis profile." : "Open the candidate page to see recent posts, events, and campaign details."))}</p>
+      ${renderCandidateDirectoryStatus(candidate)}
+      <p class="shared-card__summary">${escapeHtml(candidate.bio || (sourceOnly ? "Candidate information from the election source." : candidate.kind === "official" ? "Open the official profile to see office details and the report card." : candidate.kind === "raceCandidate" ? "Open the auto-generated profile to see election details and any linked Polis profile." : "Open the candidate page to see recent posts, events, and campaign details."))}</p>
+      ${
+        sourceOnly
+          ? ""
+          : `
       <div class="shared-card__meta shared-card__meta--candidate-preview">
         <span>${escapeHtml(formatCount(candidate.followersCount))} followers</span>
         ${
@@ -75059,8 +76349,10 @@ function renderCandidatePreviewCard(candidate, currentPath) {
             : ""
         }
         ${
-          followTarget.candidateId || followTarget.officialId
-            ? `<button class="shared-feed-chip" data-action="candidate-follow" data-candidate-id="${escapeHtml(followTarget.candidateId)}" data-official-id="${escapeHtml(followTarget.officialId)}">${candidate.isFollowing ? "Following" : "Follow"}</button>`
+          followTarget.candidateId ||
+          followTarget.officialId ||
+          followTarget.entityId
+            ? `<button class="shared-feed-chip" data-action="candidate-follow" data-candidate-id="${escapeHtml(followTarget.candidateId)}" data-official-id="${escapeHtml(followTarget.officialId)}" data-entity-id="${escapeHtml(followTarget.entityId || "")}">${candidate.isFollowing ? "Following" : "Follow"}</button>`
             : ""
         }
         ${
@@ -75069,6 +76361,8 @@ function renderCandidatePreviewCard(candidate, currentPath) {
             : ""
         }
       </div>
+      `
+      }
     </div>
   </article>`;
 }
@@ -75097,6 +76391,41 @@ function renderCandidatePartyGroup(group, currentPath) {
   </section>`;
 }
 
+function renderCandidateDirectoryCoverage(list, options) {
+  if (!list.loaded || list.loading) return "";
+  if (list.scopeUnavailable) {
+    return '<p class="shared-page__hint" role="status">Verified directory coverage is unavailable for this view.</p>';
+  }
+  const coverage = list.coverage;
+  if (!coverage) return "";
+  const count = (value) =>
+    Array.isArray(value)
+      ? new Set(value).size
+      : Number.isInteger(value)
+        ? value
+        : null;
+  const covered = count(coverage.coveredJurisdictions);
+  const expected = count(coverage.expectedJurisdictions);
+  const checkedAt = formatCalendarDate(
+    coverage.checkedAt || coverage.sourceHealth?.oldestSuccessfulCheckAt,
+  );
+  const messages = [];
+  if (coverage.sourceHealth?.status === "paused") messages.push("Updates paused.");
+  else if (coverage.sourceHealth?.status === "unavailable") messages.push("Some verification dates are unavailable.");
+  else if (coverage.stale) messages.push("Updates delayed.");
+  if (coverage.status === "partial") messages.push("Coverage is incomplete.");
+  if (coverage.status === "unavailable")
+    messages.push("Coverage is unavailable.");
+  if (options.jurisdiction === "US" && covered !== null && expected > 0) {
+    messages.push(`Coverage includes ${covered} of ${expected} jurisdictions.`);
+  }
+  if (checkedAt) messages.push(`Oldest source check ${checkedAt}.`);
+  else messages.push("Verification date unavailable.");
+  return messages.length
+    ? `<p class="shared-page__hint" role="status">${escapeHtml(messages.join(" "))}</p>`
+    : "";
+}
+
 function renderCandidateListPage() {
   const list = state.pages.candidates.list;
   const currentPath = getCurrentPathWithQuery();
@@ -75104,11 +76433,17 @@ function renderCandidateListPage() {
   const feedMode = directoryOptions.feed;
   const isOfficialsMode = feedMode === "officials";
   const activeFeedLabel = candidateDirectoryFeedLabel(feedMode);
+  const isHistory = directoryOptions.view === "history";
   const actionRoute = isOfficialsMode
     ? buildCongressionalReportCardRoute({ returnTo: currentPath })
     : "/election-day";
   ensureCandidateCollapsedPartyGroupsLoaded();
-  const groups = candidatePartyGroups(list.items);
+  const vacancies = list.items.filter(
+    (item) => item.directoryStatus === "vacant",
+  );
+  const groups = candidatePartyGroups(
+    list.items.filter((item) => item.directoryStatus !== "vacant"),
+  );
   const directoryModes = [
     {
       key: "candidates",
@@ -75149,10 +76484,11 @@ function renderCandidateListPage() {
         <div class="shared-candidate-directory-summary">
           <span>${renderIcon(isOfficialsMode ? "file" : "candidate")} ${escapeHtml(activeFeedLabel)}</span>
           <strong>${escapeHtml(formatCount(list.items.length))}</strong>
-          <small>${escapeHtml(candidateDirectoryFeedTitle(feedMode))} loaded in this view.</small>
+          <small>${escapeHtml(isHistory ? "Candidate history" : candidateDirectoryFeedTitle(feedMode))}${directoryOptions.supportsFederal ? ` in ${escapeHtml(candidateDirectoryJurisdictionLabels.get(directoryOptions.jurisdiction))}.` : " loaded in this view."}</small>
         </div>
       </section>
       ${renderCandidateDirectoryFilters(list, feedMode, isOfficialsMode)}
+      ${renderCandidateDirectoryCoverage(list, directoryOptions)}
       ${
         list.loading
           ? `<div class="shared-page__loading">Loading ${escapeHtml(activeFeedLabel)}...</div>`
@@ -75165,11 +76501,25 @@ function renderCandidateListPage() {
             ? groups
                 .map((group) => renderCandidatePartyGroup(group, currentPath))
                 .join("")
-            : list.loaded && !list.loading
-              ? `<div class="shared-page__empty">${escapeHtml(candidateDirectoryEmptyMessage(feedMode))}</div>`
+            : list.loaded &&
+                !list.loading &&
+                !list.scopeUnavailable &&
+                !vacancies.length &&
+                !list.nextCursor
+              ? `<div class="shared-page__empty">${escapeHtml(isHistory ? "No historical candidacies match these filters." : candidateDirectoryEmptyMessage(feedMode))}</div>`
               : ""
         }
       </div>
+      ${
+        vacancies.length
+          ? `<section aria-label="Vacant seats">
+        <h2>Vacant seats</h2>
+        <div class="shared-card-grid shared-card-grid--candidates">
+          ${vacancies.map((item) => renderCandidatePreviewCard(item, currentPath)).join("")}
+        </div>
+      </section>`
+          : ""
+      }
       ${
         list.loadingMore
           ? `<div class="shared-page__hint">Loading more ${escapeHtml(activeFeedLabel)}...</div>`
@@ -75789,6 +77139,74 @@ function renderCandidateDonationFlowModal() {
   </div>`;
 }
 
+function renderPublicProfileIdentity({
+  avatarUrl,
+  displayName,
+  eyebrow,
+  description,
+  metadata = "",
+  links = [],
+}) {
+  return `<div class="shared-page__hero">
+    ${
+      avatarUrl
+        ? `<img class="shared-page__hero-avatar" src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(displayName)}" />`
+        : `<div class="shared-page__hero-avatar shared-page__hero-avatar--placeholder">${escapeHtml(displayName.slice(0, 1).toUpperCase() || "C")}</div>`
+    }
+    <div>
+      <p class="shared-page__eyebrow">${escapeHtml(eyebrow)}</p>
+      <h1>${escapeHtml(displayName)}</h1>
+      ${description ? `<p>${escapeHtml(description)}</p>` : ""}
+      ${metadata ? `<div class="shared-card__meta">${metadata}</div>` : ""}
+      ${renderProfileLinkChips({ links }, { showIcons: true })}
+    </div>
+  </div>`;
+}
+
+function renderPublicProfilePosts(posts, emptyMessage = "No posts yet.") {
+  return renderMediaThumbnailGrid(posts, {
+    emptyMessage,
+    getRoute: (item) =>
+      item.postId ? `/posts/${encodeURIComponent(item.postId)}` : "",
+    getMediaUrl: (item) => item.posterUrl || item.imageUrl,
+    getAltText: (item) =>
+      item.previewTitle || item.caption || item.authorDisplayName || "Post",
+    getOverlayText: (item) =>
+      `${formatCount(item.likesCount)} like${Number(item.likesCount) === 1 ? "" : "s"}`,
+    getPlaceholderLabel: () => "P",
+    overlayBare: true,
+  });
+}
+
+function candidatePublicProfileLinks(socials = {}) {
+  const socialBases = {
+    facebook: "https://facebook.com/",
+    threads: "https://www.threads.net/@",
+    bluesky: "https://bsky.app/profile/",
+    instagram: "https://instagram.com/",
+    tiktok: "https://tiktok.com/@",
+    x: "https://x.com/",
+    youtube: "https://www.youtube.com/@",
+  };
+  return ["phone", "email", "website", ...Object.keys(socialBases)]
+    .map((type) => {
+      const value = normalizeString(
+        socials[type] || (type === "x" ? socials.twitter : ""),
+      );
+      const handle = value.replace(/^@+/u, "");
+      return {
+        type,
+        url:
+          socialBases[type] && value && !/^https?:\/\//iu.test(value)
+            ? handle
+              ? `${socialBases[type]}${handle}`
+              : ""
+            : value,
+      };
+    })
+    .filter((link) => link.url);
+}
+
 function renderCandidateDetailPage() {
   const detail = state.pages.candidates.detail;
   const candidate = detail.item;
@@ -75812,27 +77230,16 @@ function renderCandidateDetailPage() {
         <button class="shared-feed-chip" type="button" data-action="navigate" data-route="${isSettingsEditRoute ? "/settings" : "/candidates"}">${isSettingsEditRoute ? "Back to settings" : "Back to candidates"}</button>
       </div>
       <div class="shared-page__header shared-page__header--hero">
-        <div class="shared-page__hero">
-          ${
-            candidate.avatarUrl
-              ? `<img class="shared-page__hero-avatar" src="${escapeHtml(candidate.avatarUrl)}" alt="${escapeHtml(candidate.displayName)}" />`
-              : `<div class="shared-page__hero-avatar shared-page__hero-avatar--placeholder">${escapeHtml(candidate.displayName.slice(0, 1).toUpperCase() || "C")}</div>`
-          }
-          <div>
-            <p class="shared-page__eyebrow">${escapeHtml(levelLabel || "Candidate")}</p>
-            <h1>${escapeHtml(candidate.displayName)}</h1>
-            <p>${escapeHtml(candidate.bio || "Candidate page")}</p>
-            <div class="shared-card__meta">
-              ${districtLabel ? `<span>${escapeHtml(districtLabel)}</span>` : ""}
-              <span>${escapeHtml(formatCount(candidate.followersCount))} followers</span>
-              ${
-                candidate.tags.length
-                  ? `<span>${escapeHtml(candidate.tags.join(", "))}</span>`
-                  : ""
-              }
-            </div>
-          </div>
-        </div>
+        ${renderPublicProfileIdentity({
+          avatarUrl: candidate.avatarUrl,
+          displayName: candidate.displayName,
+          eyebrow: levelLabel || "Candidate",
+          description: candidate.bio || "Candidate page",
+          metadata: `${districtLabel ? `<span>${escapeHtml(districtLabel)}</span>` : ""}
+            <span>${escapeHtml(formatCount(candidate.followersCount))} followers</span>
+            ${candidate.tags.length ? `<span>${escapeHtml(candidate.tags.join(", "))}</span>` : ""}`,
+          links: candidatePublicProfileLinks(socials),
+        })}
         <div class="shared-card__actions">
           <button class="shared-feed-chip shared-feed-chip--primary" data-action="candidate-follow" data-candidate-id="${escapeHtml(candidate.candidateId)}" data-official-id="${escapeHtml(officialId)}">${candidate.isFollowing ? "Following" : "Follow"}</button>
           ${
@@ -75853,11 +77260,6 @@ function renderCandidateDetailPage() {
                 : ""
           }
           ${
-            normalizeString(socials.website)
-              ? `<a class="shared-feed-chip" href="${escapeHtml(socials.website)}" target="_blank" rel="noopener noreferrer">Website</a>`
-              : ""
-          }
-          ${
             officialId
               ? `<button class="shared-feed-chip" data-action="navigate" data-route="${escapeHtml(buildOfficialReportCardRoute(officialId, { returnTo: getCurrentPathWithQuery() }))}">Official Report Card</button>`
               : ""
@@ -75865,26 +77267,13 @@ function renderCandidateDetailPage() {
           <button class="shared-feed-chip" data-action="navigate" data-route="/events?q=${encodeURIComponent(candidate.displayName)}">Related events</button>
         </div>
       </div>
+      ${renderCandidateDirectoryStatus(candidate)}
       ${isEditRoute ? renderCandidateEditForm(candidate, detail, socials) : ""}
       ${detail.error ? `<div class="shared-page__error">${escapeHtml(detail.error)}</div>` : ""}
       <div class="shared-page__split">
         <div>
           <h2>Posts</h2>
-          ${renderMediaThumbnailGrid(detail.posts, {
-            emptyMessage: "No posts yet.",
-            getRoute: (item) =>
-              item.postId ? `/posts/${encodeURIComponent(item.postId)}` : "",
-            getMediaUrl: (item) => item.posterUrl || item.imageUrl,
-            getAltText: (item) =>
-              item.previewTitle ||
-              item.caption ||
-              item.authorDisplayName ||
-              "Post",
-            getOverlayText: (item) =>
-              `${formatCount(item.likesCount)} like${Number(item.likesCount) === 1 ? "" : "s"}`,
-            getPlaceholderLabel: () => "P",
-            overlayBare: true,
-          })}
+          ${renderPublicProfilePosts(detail.posts)}
         </div>
         <div>
           <h2>Upcoming events</h2>
@@ -75901,6 +77290,59 @@ function renderCandidateDetailPage() {
         </div>
       </div>
     </div>
+  </section>`;
+}
+
+function renderPublicCoalitionProfile() {
+  const profile = publicCoalitionProfile.getCurrent();
+  const coalition = profile?.coalition;
+  let content;
+  if (!coalition) {
+    content = profile?.error
+      ? `<div class="shared-page__error" role="alert">${escapeHtml(profile.error)}</div>`
+      : '<div class="shared-page__loading" role="status">Loading coalition…</div>';
+  } else {
+    const pending = publicCoalitionProfile.isFollowPending(profile.coalitionId);
+    content = `<div class="shared-page__header shared-page__header--hero">
+        ${renderPublicProfileIdentity({
+          avatarUrl: coalition.avatarUrl,
+          displayName: coalition.name,
+          eyebrow: "Coalition",
+          description: coalition.description,
+          links: coalition.links,
+        })}
+        <div class="shared-card__actions">
+          ${
+            profile.isFollowing === null
+              ? '<button class="shared-feed-chip" type="button" data-action="public-coalition-reload">Retry follow status</button>'
+              : `<button class="shared-feed-chip shared-feed-chip--primary" type="button" data-action="public-coalition-follow" aria-pressed="${profile.isFollowing}"${disabledAttr(pending)}>${profile.isFollowing ? "Following" : "Follow"}</button>`
+          }
+        </div>
+      </div>
+      <section aria-labelledby="public-coalition-posts">
+        <h2 id="public-coalition-posts">Posts</h2>
+        ${
+          profile.error
+            ? `<p class="shared-page__error" role="alert">${escapeHtml(profile.error)}</p>`
+            : ""
+        }
+        ${
+          profile.posts.length || !profile.error
+            ? renderPublicProfilePosts(profile.posts, "No public posts yet.")
+            : ""
+        }
+        ${
+          profile.nextCursor
+            ? `<button class="shared-feed-chip" type="button" data-action="public-coalition-more"${disabledAttr(profile.loading)}>${profile.loading ? "Loading…" : "Load more posts"}</button>`
+            : profile.error
+              ? '<button class="shared-feed-chip" type="button" data-action="public-coalition-reload">Retry posts</button>'
+              : ""
+        }
+      </section>`;
+  }
+  return `<section class="shared-page shared-candidate-page">
+    ${renderTopChrome()}
+    <div class="shared-page__content">${content}</div>
   </section>`;
 }
 
@@ -77745,23 +79187,6 @@ function eventPaymentReviewFor(event = {}) {
     return null;
   }
   return review;
-}
-
-function eventPaymentReviewName(review = {}) {
-  return [review.firstName, review.lastName]
-    .map(normalizeString)
-    .filter(Boolean)
-    .join(" ");
-}
-
-function eventContactOptions(event = {}) {
-  const raw = readObjectPayload(event.raw);
-  const socials = readObjectPayload(raw.socials);
-  return {
-    email: normalizeString(socials.email || raw.email || raw.contactEmail),
-    website: normalizeUrl(socials.website || raw.website || raw.url),
-    link: normalizeUrl(socials.link || socials.other || raw.link),
-  };
 }
 
 function renderCandidateDashboardEventCard(
@@ -88041,6 +89466,9 @@ function renderCoalitionListCard(item) {
   const membership = item.membership;
   const canOpen = !membership.isPending && membership.isActive;
   const entryPath = coalitionEntryPath(coalition, membership);
+  const profilePath = escapeHtml(
+    publicCoalitionProfilePath(coalition.coalitionId),
+  );
   const highlights = coalitionFeatureHighlights(coalition, membership, 3);
   const status = membership.isPending
     ? "Pending"
@@ -88048,14 +89476,14 @@ function renderCoalitionListCard(item) {
       ? "Active"
       : humanizeLabel(membership.status);
   return `<article class="shared-coalition-card">
-    ${renderCoalitionAvatar(coalition)}
+    <a href="${profilePath}" data-action="navigate" data-route="${profilePath}" aria-label="View ${escapeHtml(coalition.name)}">${renderCoalitionAvatar(coalition)}</a>
     <div class="shared-coalition-card__body">
       <div class="shared-card__meta">
         <span>${escapeHtml(status)}</span>
         <span>${escapeHtml(membership.roleLabel)}</span>
         <span>${escapeHtml(humanizeLabel(coalition.coalitionType))}</span>
       </div>
-      <h3>${escapeHtml(coalition.name)}</h3>
+      <h3><a href="${profilePath}" data-action="navigate" data-route="${profilePath}">${escapeHtml(coalition.name)}</a></h3>
       <p>${escapeHtml(coalition.description || "Coalition workspace")}</p>
       ${
         highlights.visible.length
@@ -88145,21 +89573,31 @@ function renderOrganizationJoinDirectory(view) {
   return `<section class="organization-join__directory" aria-labelledby="organization-join-public">
     <h2 id="organization-join-public">Public organizations</h2>
     ${view?.directoryError ? `<p class="shared-page__error" role="alert">${escapeHtml(view.directoryError)}</p>` : ""}
-    ${view?.items.length ? `<ul>${view.items.map((item) => {
-      const image = /^https?:\/\//iu.test(item.imageUrl || "") ? item.imageUrl : "";
-      const name = item.name || "Organization";
-      const kind = item.orgKind ? humanizeLabel(item.orgKind) : "";
-      const count = Number.isInteger(item.memberCount)
-        ? `${formatCount(item.memberCount)} ${item.memberCount === 1 ? "member" : "members"}`
-        : "";
-      return `<li>
+    ${
+      view?.items.length
+        ? `<ul>${view.items
+            .map((item) => {
+              const image = /^https?:\/\//iu.test(item.imageUrl || "")
+                ? item.imageUrl
+                : "";
+              const name = item.name || "Organization";
+              const kind = item.orgKind ? humanizeLabel(item.orgKind) : "";
+              const count = Number.isInteger(item.memberCount)
+                ? `${formatCount(item.memberCount)} ${item.memberCount === 1 ? "member" : "members"}`
+                : "";
+              return `<li>
         <button class="organization-join__row" type="button" data-action="organization-join-open" data-coalition-id="${escapeHtml(item.coalitionId)}"${disabled}>
           ${image ? `<img src="${escapeHtml(image)}" alt="" loading="lazy" />` : `<span class="organization-join__avatar" aria-hidden="true">${escapeHtml([...name][0])}</span>`}
           <span><strong>${escapeHtml(name)}</strong><small>${escapeHtml([kind, count].filter(Boolean).join(" · "))}</small></span>
           <span class="organization-join__chevron" aria-hidden="true">${renderIcon("arrowRight")}</span>
         </button>
       </li>`;
-    }).join("")}</ul>` : view?.loaded ? '<p>No public organizations are listed.</p>' : ""}
+            })
+            .join("")}</ul>`
+        : view?.loaded
+          ? "<p>No public organizations are listed.</p>"
+          : ""
+    }
     ${view?.loading ? '<p role="status">Loading organizations…</p>' : view?.directoryError || view?.cursor ? `<button class="shared-feed-chip" type="button" data-action="organization-join-load" data-more="${Boolean(view.cursor)}"${disabled}>${view.directoryError ? "Retry" : "Load more"}</button>` : ""}
   </section>
   <form class="organization-join__form" data-route-form="coalition-join-code">
@@ -88191,10 +89629,14 @@ function renderOrganizationJoinApplication(view) {
     <label>Full name <input name="fullName" autocomplete="name" maxlength="120" required value="${escapeHtml(draft.fullName)}"${disabled} /></label>
     <label>Email <input name="email" type="email" autocomplete="email" maxlength="254" required value="${escapeHtml(draft.email)}"${disabled} /></label>
     <label>Why do you want to join? <textarea name="reason" maxlength="2000" rows="4" required${disabled}>${escapeHtml(draft.reason)}</textarea></label>
-    ${form.questions.map(({ id, label, required }) => `<label>
-      ${escapeHtml(label)}${required ? "" : ' <small>(optional)</small>'}
+    ${form.questions
+      .map(
+        ({ id, label, required }) => `<label>
+      ${escapeHtml(label)}${required ? "" : " <small>(optional)</small>"}
       <textarea name="question:${escapeHtml(id)}" rows="3" maxlength="1000"${required ? " required" : ""}${disabled}>${escapeHtml(draft.answers.get(id) || "")}</textarea>
-    </label>`).join("")}
+    </label>`,
+      )
+      .join("")}
     <p>Polis stores this application with your account and shares your answers with authorized reviewers at ${name}. <a href="/privacy-policy#organization-membership-applications">Privacy Policy</a></p>
     <div class="shared-card__actions">
       <button class="shared-feed-chip shared-feed-chip--primary" type="submit"${disabled}>${busy ? "Submitting…" : "Submit application"}</button>
@@ -89701,7 +91143,10 @@ function renderCoalitionAccessRequestRow(
         ["Full name", application.fullName],
         ["Email", application.email],
         ["Reason for joining", application.reason],
-        ...(application.answers || []).map((answer) => [answer.label, answer.value]),
+        ...(application.answers || []).map((answer) => [
+          answer.label,
+          answer.value,
+        ]),
       ]
     : [];
   const decisionAttributes = `data-user-id="${escapeHtml(request.userId)}" data-application-id="${escapeHtml(request.applicationId)}"${disabledAttr(Boolean(resource.actionPendingKey))}`;
@@ -89726,10 +91171,14 @@ function renderCoalitionAccessRequestRow(
           : ""
       }
     </div>
-    ${canManage && applicationFields.length ? `<details class="coalition-application-review">
+    ${
+      canManage && applicationFields.length
+        ? `<details class="coalition-application-review">
       <summary>View application</summary>
       <dl>${applicationFields.map(([label, value]) => `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value || "No answer")}</dd>`).join("")}</dl>
-    </details>` : ""}
+    </details>`
+        : ""
+    }
   </article>`;
 }
 
@@ -89786,7 +91235,9 @@ function renderCoalitionAccessRequests(resource, catalog, canManage) {
     return '<div class="shared-page__hint">Join requests are visible to authorized reviewers.</div>';
   }
   const requests = currentCoalitionJoinRequests(resource);
-  const isCurrent = resource.joinRequestsActorId === getAuthenticatedUser(state.auth.session)?.userId;
+  const isCurrent =
+    resource.joinRequestsActorId ===
+    getAuthenticatedUser(state.auth.session)?.userId;
   const error = isCurrent ? resource.joinRequestsError : "";
   const cursor = isCurrent ? resource.joinRequestsCursor : "";
   return `<article class="shared-campaign-panel shared-coalition-access-requests">
@@ -89797,7 +91248,7 @@ function renderCoalitionAccessRequests(resource, catalog, canManage) {
       </div>
     </div>
     ${
-      (resource.loading || resource.joinRequestsLoading)
+      resource.loading || resource.joinRequestsLoading
         ? '<div class="shared-page__loading" role="status">Loading requests…</div>'
         : ""
     }
@@ -89841,9 +91292,15 @@ async function loadMoreCoalitionJoinRequests() {
     currentCoalitionDetailId() === coalitionId &&
     coalitionWorkspace() === workspace &&
     canManageCoalitionJoinRequests(detail.membership);
-  if (!isCurrent() || workspace.joinRequestsLoading || workspace.actionPendingKey) return;
+  if (
+    !isCurrent() ||
+    workspace.joinRequestsLoading ||
+    workspace.actionPendingKey
+  )
+    return;
   const params = new URLSearchParams({ status: workspace.requestStatus });
-  if (workspace.joinRequestsCursor) params.set("cursor", workspace.joinRequestsCursor);
+  if (workspace.joinRequestsCursor)
+    params.set("cursor", workspace.joinRequestsCursor);
   workspace.joinRequestsLoading = true;
   workspace.joinRequestsError = "";
   scheduleRender();
@@ -89858,15 +91315,22 @@ async function loadMoreCoalitionJoinRequests() {
       },
     );
     if (!isCurrent()) return;
-    const requests = new Map(workspace.joinRequests.map((item) => [item.userId, item]));
-    for (const item of readArrayPayload(payload, ["items", "requests", "joinRequests"])) {
+    const requests = new Map(
+      workspace.joinRequests.map((item) => [item.userId, item]),
+    );
+    for (const item of readArrayPayload(payload, [
+      "items",
+      "requests",
+      "joinRequests",
+    ])) {
       const request = normalizeCoalitionJoinRequest(item);
       requests.set(request.userId, request);
     }
     workspace.joinRequests = [...requests.values()];
     workspace.joinRequestsCursor = normalizeString(payload.nextCursor);
   } catch {
-    if (isCurrent()) workspace.joinRequestsError = "Could not load join requests. Try again.";
+    if (isCurrent())
+      workspace.joinRequestsError = "Could not load join requests. Try again.";
   } finally {
     workspace.joinRequestsLoading = false;
     if (isCurrent()) scheduleRender();
@@ -90092,9 +91556,9 @@ function renderCoalitionMembers(detail, coalition, membership) {
   const canManageMembers = canManageCoalitionMembers(membership);
   const canManageRequests = canManageCoalitionJoinRequests(membership);
   const canManageRoles = canManageCoalitionRoles(membership, catalog);
-  const pendingRequestCount = (canManageRequests ? currentCoalitionJoinRequests(resource) : []).filter(
-    (request) => request.isPending,
-  ).length;
+  const pendingRequestCount = (
+    canManageRequests ? currentCoalitionJoinRequests(resource) : []
+  ).filter((request) => request.isPending).length;
   const pendingInviteCount = resource.invitations.filter(
     (invite) => invite.isPending,
   ).length;
@@ -98822,6 +100286,7 @@ function renderOfficialDetailPage() {
   return `<section class="shared-page shared-official-profile-page">
     ${renderTopChrome()}
     <div class="shared-page__content">
+      ${renderCandidateDirectoryStatus(official)}
       <div class="shared-page__back-row">
         <button class="shared-feed-chip" type="button" data-action="navigate" data-route="${escapeHtml(returnTo || "/candidates")}">Back</button>
       </div>
@@ -98895,6 +100360,7 @@ function renderAutoCandidateDetailPage() {
   return `<section class="shared-page">
     ${renderTopChrome()}
     <div class="shared-page__content">
+      ${renderCandidateDirectoryStatus(candidate)}
       <div class="shared-page__back-row">
         <button class="shared-feed-chip" type="button" data-action="navigate" data-route="${escapeHtml(returnTo || "/candidates")}">Back</button>
       </div>
@@ -98937,6 +100403,7 @@ function renderAutoCandidateDetailPage() {
               ? `<button class="shared-feed-chip shared-feed-chip--primary" data-action="navigate" data-route="/candidates/${escapeHtml(encodeURIComponent(candidate.linkedCandidateId))}">Open Claimed Polis Profile</button>`
               : ""
           }
+          <button class="shared-feed-chip" data-action="candidate-follow" data-entity-id="${escapeHtml(candidate.entityId)}" aria-pressed="${candidate.isFollowing ? "true" : "false"}"${disabledAttr(candidateFollowPendingKeys.has(candidateFollowPendingKey("", "", candidate.entityId)))}>${candidate.isFollowing ? "Following" : "Follow"}</button>
         </div>
       </div>
       <div class="shared-stack">
@@ -100333,7 +101800,9 @@ function renderManageEventCard(event) {
       <div class="shared-manage-event-card__actions">
         <button class="shared-feed-chip shared-feed-chip--primary" data-action="navigate" data-route="${escapeHtml(eventDetailRoute(event))}">Open</button>
         <button class="shared-feed-chip" data-action="navigate" data-route="/manage-events/${escapeHtml(encodeURIComponent(event.eventId))}/edit">Edit</button>
-        <button class="shared-feed-chip" data-action="delete-event" data-event-id="${escapeHtml(event.eventId)}">Delete</button>
+        ${event.raw?.ticketing
+          ? `<a class="shared-feed-chip" href="${escapeHtml(buildDeepLinkOpenUrl("/manage-events"))}">Manage tickets in app</a>`
+          : `<button class="shared-feed-chip" data-action="delete-event" data-event-id="${escapeHtml(event.eventId)}">Delete</button>`}
       </div>
     </div>
   </article>`;
@@ -100526,6 +101995,41 @@ function refreshEventEditorPreviewFromDraft(draft) {
   if (checks) {
     checks.outerHTML = renderEventEditorReadiness(draft);
   }
+  const quote = editor.querySelector("[data-event-ticket-quote]");
+  if (quote) quote.innerHTML = renderEventTicketFeeQuote(draft);
+}
+
+function renderEventTicketFeeQuote(draft) {
+  const rate = draft.ticketPayout?.polisRateBps === 150 ? 150 : 250;
+  const quote = ticketFeeQuote(draft.costAmount, rate);
+  const rows = [
+    ["Buyer pays", quote?.cents],
+    ["Stripe processing · 2.9% + $0.30", quote ? -quote.stripe : null],
+    [`Polis service fee · ${rate / 100}%`, quote ? -quote.polis : null],
+    ["Estimated proceeds", quote?.proceeds],
+  ];
+  return `<strong>Per ticket</strong>
+    ${rows.map(([label, cents], index) => `<div class="event-ticket__row${index === 3 ? " event-ticket__proceeds" : ""}"><span>${escapeHtml(label)}</span><strong>${cents == null ? "—" : escapeHtml(ticketMoney(cents))}</strong></div>`).join("")}
+    <small>Stripe estimate for U.S. cards. Actual fees may vary.</small>`;
+}
+
+function renderEventTicketSetup(draft, pending) {
+  if (!eventEditorUsesTickets(draft)) return "";
+  const status = draft.ticketPayout?.status;
+  const verified = status === "verified";
+  const disabled = pending || draft.payoutLoading;
+  return `<section class="is-wide event-ticket__setup" aria-label="Paid tickets">
+    <label><span>Capacity</span><input name="ticketCapacity" type="number" inputmode="numeric" min="1" step="1" value="${escapeHtml(draft.ticketCapacity)}" data-event-editor-field="ticketCapacity" required${disabledAttr(pending)} /></label>
+    <div class="event-ticket__card" data-event-ticket-quote>${renderEventTicketFeeQuote(draft)}</div>
+    <div class="event-ticket__card">
+      <strong>${({ verified: "Payouts verified", pending: "Verification pending", unverified: "Connect payouts", ineligible: "Paid events unavailable" })[status] || "Payouts"}</strong>
+      ${draft.payoutError ? `<small role="alert">${escapeHtml(draft.payoutError)}</small>` : ""}
+      ${status === "ineligible" ? "<small>Approved U.S. workspaces only.</small>" : ""}
+      ${draft.payoutUrl ? `<a class="shared-feed-chip shared-feed-chip--primary" href="${escapeHtml(draft.payoutUrl)}" target="_blank" rel="noopener noreferrer">Continue to Stripe</a>` :
+        status === "unverified" ? `<button class="shared-feed-chip shared-feed-chip--primary" type="button" data-action="event-payout-connect"${disabledAttr(disabled)}>Continue to Stripe</button>` : ""}
+      ${!verified ? `<button class="shared-feed-chip" type="button" data-action="event-payout-check"${disabledAttr(disabled)}>${draft.payoutLoading ? "Checking payouts…" : "Check status"}</button>` : ""}
+    </div>
+  </section>`;
 }
 
 function renderEventEditorWorkspace(event = {}, mode = "create", detail) {
@@ -100564,8 +102068,9 @@ function renderEventEditorWorkspace(event = {}, mode = "create", detail) {
       <label><span>Email</span><input name="email" type="email" autocomplete="email" value="${escapeHtml(draft.email)}" required data-event-editor-field="email"${disabledAttr(pending)} /></label>
       <label><span>Website</span><input name="website" type="url" inputmode="url" value="${escapeHtml(draft.website)}" data-event-editor-field="website"${disabledAttr(pending)} /></label>
       <label><span>Other link</span><input name="link" type="url" inputmode="url" value="${escapeHtml(draft.link)}" data-event-editor-field="link"${disabledAttr(pending)} /></label>
-      <label class="shared-form__checkbox"><input type="checkbox" name="isFree" data-event-editor-field="isFree"${checkedAttr(draft.isFree)}${disabledAttr(pending)} /> Free event</label>
-      <label><span>Ticket price</span><input name="costAmount" inputmode="decimal" value="${escapeHtml(draft.costAmount)}" data-event-editor-field="costAmount"${disabledAttr(pending || draft.isFree)} /></label>
+      <label class="shared-form__checkbox"><input type="checkbox" name="isFree" data-event-editor-field="isFree"${checkedAttr(draft.isFree)}${disabledAttr(pending || !!draft.ticketConfiguration)} /> Free event</label>
+      <label><span>Ticket price (USD)</span><input name="costAmount" inputmode="decimal" value="${escapeHtml(draft.costAmount)}" data-event-editor-field="costAmount"${disabledAttr(pending || draft.isFree)}${draft.ticketConfiguration ? " readonly" : ""} /></label>
+      ${renderEventTicketSetup(draft, pending)}
       <div class="shared-card__actions is-wide">
         <button class="shared-feed-chip shared-feed-chip--primary" type="submit"${disabledAttr(pending)}>${pending ? "Saving..." : isEdit ? "Save event" : "Create event"}</button>
         <button class="shared-feed-chip" type="button" data-action="navigate" data-route="${escapeHtml(cancelRoute)}"${disabledAttr(pending)}>Cancel</button>
@@ -100656,6 +102161,7 @@ function renderEventTransportSignupControl(event, pending, review = null) {
 
 function renderEventAttendancePanel(event) {
   const signupRoute = eventSignupRoute(event);
+  const ticketButton = renderEventTicketButton(event);
   return `<article class="shared-event-panel shared-event-attendance-panel">
     <div class="shared-event-panel__header">
       <div>
@@ -100673,9 +102179,9 @@ function renderEventAttendancePanel(event) {
     ${renderEventStats(event)}
     <div class="shared-card__actions">
       ${
-        event.isAttending
+        ticketButton || (event.isAttending
           ? `<button class="shared-feed-chip shared-feed-chip--primary" type="button" data-action="event-attend" data-event-id="${escapeHtml(event.eventId)}">Cancel RSVP</button>`
-          : `<button class="shared-feed-chip shared-feed-chip--primary" type="button" data-action="navigate" data-route="${escapeHtml(signupRoute)}">${eventRequiresPayment(event) ? "Continue" : "Sign up"}</button>`
+          : `<button class="shared-feed-chip shared-feed-chip--primary" type="button" data-action="navigate" data-route="${escapeHtml(signupRoute)}">${eventRequiresPayment(event) ? "Continue" : "Sign up"}</button>`)
       }
       <button class="shared-feed-chip" type="button" data-action="event-interest" data-event-id="${escapeHtml(event.eventId)}">${event.isInterested ? "Interested" : "Interested?"}</button>
     </div>
@@ -100686,6 +102192,10 @@ function renderEventSignupPanel(event) {
   const detail = state.pages.events.detail;
   const pending = detail.signupSaving === true;
   const paid = eventRequiresPayment(event);
+  const tickets = eventTickets(event.eventId);
+  if (paid && (!tickets?.loaded || tickets.error || hasEventTicketing(tickets.payload))) {
+    return renderEventPaymentPanel(event);
+  }
   const paymentReview = paid ? eventPaymentReviewFor(event) : null;
   if (event.isAttending) {
     return `<article class="shared-event-panel shared-event-signup-panel">
@@ -100738,173 +102248,23 @@ function renderEventSignupPanel(event) {
   </article>`;
 }
 
-function renderEventPaymentSummary(event, review) {
-  const attendeeName = eventPaymentReviewName(review || {});
-  const transportValue =
-    event.transportEnabled === true
-      ? review
-        ? review.transportOptIn
-          ? "Requested"
-          : "Not requested"
-        : eventTransportLabel(event)
-      : "None";
-  const rows = [
-    ["Amount", eventCostLabel(event)],
-    ["Attendee", attendeeName || "Return to signup"],
-    ["Date", formatAbsoluteDateTime(event.startAt) || "Date pending"],
-    ["Host", event.hostDisplayName || "Host"],
-    ["Transportation", transportValue],
-  ];
-  return `<div class="shared-event-payment-summary">
-    ${rows.map(([label, value]) => `<div><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join("")}
-  </div>`;
-}
-
-function renderEventPaymentChecklistItem({ icon, title, copy, status }) {
-  return `<div class="shared-event-payment-check ${escapeHtml(status || "")}">
-    <span>${renderIcon(icon)}</span>
-    <div>
-      <strong>${escapeHtml(title)}</strong>
-      <small>${escapeHtml(copy)}</small>
-    </div>
-  </div>`;
-}
-
-function renderEventPaymentChecklist(event, review) {
-  const attendeeName = eventPaymentReviewName(review || {});
-  const hasReview = Boolean(review);
-  const hasAttendeeDetails = Boolean(
-    attendeeName && normalizeString(review?.address),
-  );
-  const hasEligibility = Boolean(review?.isCitizen && review?.isOwnFunds);
-  const items = [
-    {
-      icon: hasAttendeeDetails ? "check" : "edit",
-      title: "Attendee details",
-      status: hasAttendeeDetails ? "is-ready" : "is-pending",
-      copy: hasAttendeeDetails
-        ? `${attendeeName} is ready for checkout review.`
-        : "Return to signup to enter attendee name and contribution address.",
-    },
-    {
-      icon: hasEligibility ? "shield" : "lock",
-      title: "Contribution acknowledgements",
-      status: hasEligibility ? "is-ready" : "is-pending",
-      copy: hasEligibility
-        ? "Citizenship and own-funds confirmations are checked."
-        : "Required paid-event confirmations still need to be checked.",
-    },
-    {
-      icon: "payments",
-      title: "Payment",
-      status: "is-blocked",
-      copy: "Secure web checkout is not connected for paid event signup yet.",
-    },
-    {
-      icon: "calendar",
-      title: "RSVP",
-      status: "is-blocked",
-      copy: "No attendance has been recorded. RSVP only happens after payment succeeds.",
-    },
-  ];
-  if (event.transportEnabled === true) {
-    items.push({
-      icon: review?.transportOptIn ? "check" : "calendar",
-      title: "Transportation",
-      status: review?.transportOptIn ? "is-ready" : "is-pending",
-      copy: hasReview
-        ? review.transportOptIn
-          ? "Transportation was requested; pickup details may still change."
-          : "Transportation was not requested for this signup."
-        : `${eventTransportLabel(event)} from the signup form.`,
-    });
-  }
-  return `<div class="shared-event-payment-checklist">${items.map(renderEventPaymentChecklistItem).join("")}</div>`;
-}
-
-function renderEventPaymentContactControls(event) {
-  const contact = eventContactOptions(event);
-  const controls = [];
-  if (contact.email) {
-    controls.push(
-      `<a class="shared-feed-chip" href="mailto:${escapeHtml(contact.email)}">${renderIcon("mail")} Email host</a>`,
-    );
-  }
-  if (contact.website) {
-    controls.push(
-      `<a class="shared-feed-chip" href="${escapeHtml(contact.website)}" target="_blank" rel="noopener noreferrer">${renderIcon("share")} Host website</a>`,
-    );
-  }
-  if (contact.link && contact.link !== contact.website) {
-    controls.push(
-      `<a class="shared-feed-chip" href="${escapeHtml(contact.link)}" target="_blank" rel="noopener noreferrer">${renderIcon("share")} Event link</a>`,
-    );
-  }
-  return controls.join("");
-}
-
-function renderEventPaymentAction(icon, title, copy, controls) {
-  return `<div class="shared-event-payment-action">
-    <span>${renderIcon(icon)}</span>
-    <div>
-      <strong>${escapeHtml(title)}</strong>
-      <small>${escapeHtml(copy)}</small>
-      <div class="shared-event-payment-action__controls">${controls}</div>
-    </div>
-  </div>`;
+function renderEventTicketButton(event) {
+  const tickets = eventTickets(event.eventId);
+  if (!hasEventTicketing(tickets?.payload)) return "";
+  const label = ticketAction(tickets.payload);
+  const unavailable = ["Sold out", "Event cancelled", "Sales closed"].includes(label);
+  return `<button class="shared-feed-chip shared-feed-chip--primary" type="button" data-action="navigate" data-route="${escapeHtml(eventPaymentRoute(event))}"${disabledAttr(unavailable)}>${escapeHtml(label)}</button>`;
 }
 
 function renderEventPaymentPanel(event) {
-  const review = eventPaymentReviewFor(event);
-  const contactControls = renderEventPaymentContactControls(event);
-  return `<article class="shared-event-panel shared-event-payment-panel">
-    <div class="shared-event-panel__header">
-      <div>
-        <p class="shared-page__eyebrow">Payment review</p>
-        <h2>Checkout still needs web setup</h2>
-        <p>Paid event signups require a successful checkout before attendance is recorded. This route keeps the web flow honest while the secure payment step is not connected.</p>
-      </div>
-      <strong>${escapeHtml(eventCostLabel(event))}</strong>
-    </div>
-    <div class="shared-event-payment-status">
-      <span>${renderIcon("lock")}</span>
-      <div>
-        <strong>Checkout unavailable</strong>
-        <small>${review ? "Your signup details are ready to review, but no payment or RSVP has been submitted." : "This direct visit has no signup details attached yet."}</small>
-      </div>
-    </div>
-    ${renderEventPaymentSummary(event, review)}
-    ${renderEventPaymentChecklist(event, review)}
-    <div class="shared-event-payment-note">
-      <strong>No RSVP has been recorded.</strong>
-      <span>When event checkout is enabled, payment will complete before Polis adds you to the attendee list.</span>
-    </div>
-    <div class="shared-event-payment-actions">
-      ${renderEventPaymentAction(
-        "edit",
-        review ? "Change signup details" : "Enter signup details",
-        review
-          ? "Go back with your attendee, acknowledgement, and transport choices prefilled."
-          : "Start from the paid-event signup form before checkout can continue.",
-        `<button class="shared-feed-chip shared-feed-chip--primary" type="button" data-action="navigate" data-route="${escapeHtml(eventSignupRoute(event))}">${review ? "Edit signup" : "Start signup"}</button>`,
-      )}
-      ${renderEventPaymentAction(
-        "phone",
-        "Open the app route",
-        "Use the installed Polis app for app-only testing or to check whether this event has newer mobile payment instructions.",
-        `<button class="shared-feed-chip" type="button" data-action="open-app-shell">Open app</button>`,
-      )}
-      ${renderEventPaymentAction(
-        contactControls ? "mail" : "calendar",
-        contactControls ? "Host instructions" : "Event details",
-        contactControls
-          ? "Use the organizer contact details attached to this event."
-          : "Return to the public event page for location, host, and attendance context.",
-        contactControls ||
-          `<button class="shared-feed-chip" type="button" data-action="navigate" data-route="${escapeHtml(eventDetailRoute(event))}">Event details</button>`,
-      )}
-    </div>
-  </article>`;
+  return renderTicketCheckout({
+    state: eventTickets(event.eventId) || { loaded: true },
+    event,
+    escape: escapeHtml,
+    icon: renderIcon,
+    disabled: disabledAttr,
+    eventPath: eventDetailRoute(event),
+  });
 }
 
 function renderEventDetailAside(event, routeKey) {
@@ -100943,11 +102303,11 @@ function renderEventDetailPage() {
     return `<section class="shared-page">${renderTopChrome()}<div class="shared-page__content"><div class="shared-page__error">${escapeHtml(detail.error || "Event unavailable.")}</div></div></section>`;
   }
   const editorOpen = isCreateRoute || isEditRoute;
-  const headerAttendanceButton = formEvent.isAttending
+  const headerAttendanceButton = renderEventTicketButton(formEvent) || (formEvent.isAttending
     ? `<button class="shared-feed-chip shared-feed-chip--primary" data-action="event-attend" data-event-id="${escapeHtml(formEvent.eventId)}">Going</button>`
     : eventRequiresPayment(formEvent)
       ? `<button class="shared-feed-chip shared-feed-chip--primary" type="button" data-action="navigate" data-route="${escapeHtml(eventSignupRoute(formEvent))}">Continue</button>`
-      : `<button class="shared-feed-chip shared-feed-chip--primary" data-action="event-attend" data-event-id="${escapeHtml(formEvent.eventId)}">RSVP</button>`;
+      : `<button class="shared-feed-chip shared-feed-chip--primary" data-action="event-attend" data-event-id="${escapeHtml(formEvent.eventId)}">RSVP</button>`);
   return `<section class="shared-page">
     ${renderTopChrome()}
     <div class="shared-page__content">
@@ -100961,7 +102321,7 @@ function renderEventDetailPage() {
           <p>${escapeHtml(formEvent.description || "Manage event details, attendance, and the web detail page here.")}</p>
         </div>
         ${
-          !isCreateRoute && !isEditRoute
+          !isCreateRoute && !isEditRoute && !isSignupRoute && !isPaymentRoute
             ? `<div class="shared-card__actions">
                 ${headerAttendanceButton}
                 <button class="shared-feed-chip" data-action="event-interest" data-event-id="${escapeHtml(formEvent.eventId)}">${formEvent.isInterested ? "Interested" : "Interested?"}</button>
@@ -117419,7 +118779,7 @@ function profileLinkRows(profile = {}) {
   return rows;
 }
 
-function renderProfileLinkChips(profile = {}) {
+function renderProfileLinkChips(profile = {}, { showIcons = false } = {}) {
   const links = (Array.isArray(profile.links) ? profile.links : [])
     .map(normalizeProfileLinkEntry)
     .filter((link) => link.url);
@@ -117431,8 +118791,13 @@ function renderProfileLinkChips(profile = {}) {
       .map((link) => {
         const href = profileLinkHref(link);
         const label = profileLinkLabel(link.type, link.label);
+        const icon = showIcons
+          ? ["phone", "email"].includes(link.type)
+            ? renderIcon(link.type === "email" ? "mail" : "phone")
+            : publicProfileLinkIcon(link.type)
+          : "";
         return href
-          ? `<a class="shared-profile-link-chip" href="${escapeHtml(href)}" target="_blank" rel="noreferrer">${escapeHtml(label)}</a>`
+          ? `<a class="shared-profile-link-chip" href="${escapeHtml(href)}" target="_blank" rel="noreferrer">${icon}${escapeHtml(label)}</a>`
           : `<span class="shared-profile-link-chip">${escapeHtml(label)}</span>`;
       })
       .join("")}
@@ -117819,7 +119184,7 @@ function renderSettingsAuthGate() {
   const settingsFeatures = [
     [
       "Connected accounts",
-      "Meta, Instagram, Threads, Bluesky, and publishing targets.",
+      "Facebook Pages, direct Instagram connections, and other publishing targets.",
     ],
     [
       "Privacy & Safety",
@@ -118064,7 +119429,7 @@ function getSettingsSocialProviderLanes() {
     {
       key: "meta-family",
       label: "Meta surfaces",
-      description: "Facebook pages, Instagram, and Threads publishing.",
+      description: "Facebook Pages and direct Instagram publishing. Threads is available for organizations.",
       providers: ["meta", "instagram", "threads"],
     },
     {
@@ -118096,7 +119461,12 @@ function settingsConnectionNeedsAttention(connection) {
 }
 
 function settingsConnectionReadiness(provider, connection) {
+  if (connection && polisMetaPublishingScope.disconnectOnly(connection)) {
+    return { label: "Disconnect only", detail: "Threads publishing is available from an organization workspace.", tone: "muted" };
+  }
   if (!connection) {
+    if (!polisMetaPublishingScope.canStartNew(provider.key))
+      return polisMetaPublishingScope.pendingStatus;
     return {
       label: "Not connected",
       detail: `${provider.label} is available when this channel is needed.`,
@@ -118546,7 +119916,7 @@ function renderSettingsOverview() {
           {
             icon: "settings",
             title: "Connected accounts",
-            copy: "Manage Meta, Instagram, Threads, YouTube, X, and Bluesky publishing.",
+            copy: "Manage Facebook Pages, direct Instagram connections, YouTube, X, and Bluesky publishing.",
             route: "/settings/connected-accounts",
             meta: `${formatCount(connections.length)} linked`,
           },
@@ -118747,19 +120117,14 @@ function renderSettingsProviderAvatar(provider, connection) {
 
 function renderSettingsTargets(connection) {
   const targets = connection?.targets || [];
+  const scope = currentOrganizationWorkspaceContext();
+  const social = activeSocialResource();
   if (!targets.length) {
     return `<div class="shared-settings-empty">No targets discovered yet. Refresh after connecting to sync available pages, channels, and profiles.</div>`;
   }
   return `<div class="shared-settings-targets">
     ${targets
       .map((target) => {
-        const key = [
-          target.provider,
-          target.connectionId || connection.connectionId,
-          target.targetId,
-        ]
-          .filter(Boolean)
-          .join(":");
         return `<div class="shared-settings-target">
           <span>
             <strong>${escapeHtml(target.label)}</strong>
@@ -118769,7 +120134,7 @@ function renderSettingsTargets(connection) {
                 .join(" - ") || "Publish target",
             )}</small>
           </span>
-          <em title="${escapeHtml(key)}">${escapeHtml(key || target.targetId || "target")}</em>
+          ${scope?.scopeType === "coalition" && target.canShowOnPublicProfile ? `<div class="shared-settings-target__public"><button class="shared-feed-chip" type="button" data-action="settings-social-public-target" data-connection-id="${escapeHtml(connection.connectionId)}" data-target-id="${escapeHtml(target.targetId)}" data-visible="${!target.publicProfileVisible}" aria-pressed="${target.publicProfileVisible}"${disabledAttr(!social.canManage || Boolean(social.actionPendingKey))}>${target.publicProfileVisible ? "Shown on public profile" : "Show on public profile"}</button></div>` : ""}
         </div>`;
       })
       .join("")}
@@ -118843,7 +120208,7 @@ function renderSettingsProviderCard(provider, selectedConnection) {
     social.actionPendingKey.includes(provider.key) ||
     (connection?.connectionId &&
       social.actionPendingKey.includes(connection.connectionId));
-  return `<article class="shared-settings-provider${isConnected ? " is-connected" : ""}">
+  return polisMetaPublishingScope.card(provider, connection, `<article class="shared-settings-provider${isConnected ? " is-connected" : ""}">
     <div class="shared-settings-provider__top">
       ${renderSettingsProviderAvatar(provider, connection)}
       <div>
@@ -118864,14 +120229,14 @@ function renderSettingsProviderCard(provider, selectedConnection) {
     ${
       isConnected
         ? `<div class="shared-settings-provider__meta">
-            <span>${escapeHtml(connection.providerUsername || connection.providerDisplayName || connection.providerUserId || provider.family)}</span>
+            <span>${escapeHtml(connection.providerUsername || connection.providerDisplayName || provider.family)}</span>
             ${connection.updatedAt ? `<span>Updated ${escapeHtml(formatRelativeTime(connection.updatedAt))}</span>` : ""}
           </div>
           ${renderSettingsTargets(connection)}
           ${renderSettingsMentionConsent(connection)}
           <div class="shared-settings-provider__actions">
             <button class="shared-feed-chip" type="button" data-action="settings-social-refresh" data-connection-id="${escapeHtml(connection.connectionId)}"${disabledAttr(busy)}>Refresh targets</button>
-            <button class="shared-feed-chip" type="button" data-action="settings-social-connect" data-provider="${escapeHtml(provider.key)}" data-reconnect="true"${disabledAttr(providerBusy)}>Reconnect</button>
+            <button class="shared-feed-chip" type="button" data-action="settings-social-connect" data-provider="${escapeHtml(provider.key)}" data-reconnect="true" data-connection-id="${escapeHtml(connection.connectionId)}"${disabledAttr(providerBusy)}>Reconnect</button>
             <button class="shared-feed-chip" type="button" data-action="settings-social-disconnect" data-connection-id="${escapeHtml(connection.connectionId)}"${disabledAttr(busy)}>Disconnect</button>
           </div>`
         : `<label class="shared-settings-toggle">
@@ -118883,7 +120248,7 @@ function renderSettingsProviderCard(provider, selectedConnection) {
           </div>
           ${renderSettingsBlueskyManualForm(provider.key, providerBusy)}`
     }
-  </article>`;
+  </article>`);
 }
 
 function renderSettingsConnectedAccounts() {
@@ -118895,6 +120260,7 @@ function renderSettingsConnectedAccounts() {
         <div>
           <h2>${escapeHtml(scope ? `${social.organizationName || "Organization"} accounts` : "Social connections")}</h2>
           <p>Connect the accounts Polis can publish to, then refresh targets to sync pages, channels, and profiles.</p>
+          ${scope?.scopeType === "coalition" ? "<p>Choose whether each eligible account also appears as a link on your organization’s public profile.</p>" : ""}
         </div>
         <button class="shared-feed-chip" type="button" data-action="settings-refresh">Refresh</button>
       </div>
@@ -118918,6 +120284,7 @@ function renderSettingsConnectedAccounts() {
           .join("")}
       </div>
       </fieldset>
+      ${polisMetaPublishingScope.readOnlyReaders()}
     </section>
   </div>`;
 }
@@ -128227,6 +129594,9 @@ function renderRouteStage() {
   if (routeKey === ROUTE_KEY_COALITION_JOIN) {
     return renderCoalitionJoinPage();
   }
+  if (routeKey === ROUTE_KEY_PUBLIC_COALITION_PROFILE) {
+    return renderPublicCoalitionProfile();
+  }
   if (
     routeKey === ROUTE_KEY_COALITION_DETAIL ||
     routeKey === ROUTE_KEY_COALITION_SECTION
@@ -130413,6 +131783,16 @@ async function handleRootClick(event) {
     setPostComposerFile(null).catch(() => {});
     return;
   }
+  if (action === "post-composer-saved-media-open") {
+    openPostComposerSavedMedia(
+      Number(target.getAttribute("data-media-order")),
+    ).catch(() => {});
+    return;
+  }
+  if (action === "post-composer-saved-media-close") {
+    closePostComposerSavedMedia();
+    return;
+  }
   if (action === "post-composer-clear-unavailable-crossposts") {
     const composer = state.pages.create;
     if (composer.pending || composer.organization?.readOnly) return;
@@ -130603,6 +131983,13 @@ async function handleRootClick(event) {
       target.getAttribute("data-level"),
     ).toLowerCase();
     levelInput.value = level;
+    const hideScope = !candidateDirectorySupportsFederal(level);
+    for (const label of form.querySelectorAll(
+      "[data-candidate-directory-scope]",
+    )) {
+      label.hidden = hideScope;
+      label.querySelector("select").disabled = hideScope;
+    }
     form
       .querySelectorAll('[data-action="candidate-directory-level-select"]')
       .forEach((button) => {
@@ -132003,7 +133390,10 @@ async function handleRootClick(event) {
     return;
   }
 
-  if (action === "coalition-request-approve" || action === "coalition-request-reject") {
+  if (
+    action === "coalition-request-approve" ||
+    action === "coalition-request-reject"
+  ) {
     void decideCoalitionJoinRequest(
       action.endsWith("-reject") ? "reject" : "approve",
       target.dataset.userId,
@@ -132553,6 +133943,7 @@ async function handleRootClick(event) {
         )
       : null;
     startSettingsSocialConnection(provider, {
+      connectionId: target.getAttribute("data-connection-id"),
       allowCrosspostMentions: consentInput
         ? consentInput.checked === true
         : true,
@@ -132568,6 +133959,14 @@ async function handleRootClick(event) {
     return;
   }
 
+  if (action === "settings-threads-own-posts") {
+    await polisMetaPublishingScope.readOwnPosts(target);
+    return;
+  }
+  if (action === "settings-facebook-page-posts") {
+    await polisMetaPublishingScope.togglePagePosts(target);
+    return;
+  }
   if (action === "settings-social-refresh") {
     refreshSettingsSocialConnection(
       target.getAttribute("data-connection-id"),
@@ -132579,6 +133978,15 @@ async function handleRootClick(event) {
     updateSettingsSocialConsent(
       target.getAttribute("data-connection-id"),
       parseBoolean(target.getAttribute("data-allow"), false),
+    ).catch(() => {});
+    return;
+  }
+
+  if (action === "settings-social-public-target") {
+    updateSettingsSocialPublicTarget(
+      target.getAttribute("data-connection-id"),
+      target.getAttribute("data-target-id"),
+      parseBoolean(target.getAttribute("data-visible"), false),
     ).catch(() => {});
     return;
   }
@@ -133724,7 +135132,47 @@ async function handleRootClick(event) {
     showToast("Signed out.");
     if (isProtectedRoute()) {
       window.location.assign("/");
+    } else if (
+      getCurrentRoute().routeKey === ROUTE_KEY_PUBLIC_COALITION_PROFILE
+    ) {
+      publicCoalitionProfile.load().catch(() => {});
     }
+    return;
+  }
+
+  if (
+    action === "public-coalition-reload" ||
+    action === "public-coalition-more"
+  ) {
+    publicCoalitionProfile.load({ more: action === "public-coalition-more" });
+    return;
+  }
+
+  if (action === "post-author-coalition") {
+    const postId = normalizeString(target.getAttribute("data-post-id"));
+    const item = getCurrentItems().find((post) => post.postId === postId);
+    if (item?.authorCoalitionId) {
+      navigateTo(publicCoalitionProfilePath(item.authorCoalitionId), {
+        exitWorkspace: true,
+      });
+    }
+    return;
+  }
+
+  if (action === "public-coalition-follow") {
+    const profile = publicCoalitionProfile.getCurrent();
+    if (!profile?.coalition || profile.isFollowing === null) return;
+    if (!state.auth.session) {
+      openAuthModal("follow_author", {
+        targetPath: getCurrentPathWithQuery(),
+        title: "Log in to follow this coalition",
+        message: "Sign in to see its posts in your Following feed.",
+      });
+      return;
+    }
+    publicCoalitionProfile
+      .setFollowing(profile.coalitionId, !profile.isFollowing)
+      .catch(() => showToast("Could not update follow status. Try again."));
     return;
   }
 
@@ -133743,6 +135191,7 @@ async function handleRootClick(event) {
     toggleCandidateFollow(
       target.getAttribute("data-candidate-id"),
       target.getAttribute("data-official-id"),
+      target.getAttribute("data-entity-id"),
     ).catch(() => {
       showToast("Candidate follow failed.");
     });
@@ -133883,6 +135332,21 @@ async function handleRootClick(event) {
     return;
   }
 
+  if (action === "event-payout-connect" || action === "event-payout-check") {
+    const draft = state.pages.events.detail.editorDraft;
+    if (draft && eventEditorUsesTickets(draft)) {
+      await loadEventPayouts(draft, action.endsWith("-connect") ? "connect" : "");
+    }
+    return;
+  }
+
+  if (action.startsWith("event-ticket-")) {
+    const eventId = normalizeString(target.getAttribute("data-event-id"));
+    await handleEventTicketAction(action.slice("event-ticket-".length), eventId,
+      target.getAttribute("data-wallet-card-id"));
+    return;
+  }
+
   if (action === "event-attend") {
     const eventId = normalizeString(target.getAttribute("data-event-id"));
     const eventItem =
@@ -133894,6 +135358,10 @@ async function handleRootClick(event) {
           state.pages.events.manage.items.find(
             (entry) => entry.eventId === eventId,
           );
+    if (hasEventTicketing(eventTickets(eventId)?.payload)) {
+      navigateWithAuthGate(eventPaymentRoute(eventId));
+      return;
+    }
     if (eventItem?.isAttending !== true) {
       navigateWithAuthGate(eventSignupRoute(eventId));
       return;
@@ -135980,6 +137448,7 @@ function handleRootInput(event) {
       return;
     }
     updatePostComposerField(fieldName, createField.value);
+    if (syncPostComposerInlineTextDom(fieldName)) return;
     if (fieldName.startsWith("cover.") || fieldName.startsWith("edit.")) {
       scheduleRender();
     }
@@ -136588,6 +138057,8 @@ function handleRootChange(event) {
         costInput.disabled = draft.isFree;
       }
       refreshEventEditorPreviewFromDraft(draft);
+      scheduleRender();
+      if (eventEditorUsesTickets(draft)) void loadEventPayouts(draft);
     } else if (fieldName) {
       const draft = updateEventEditorDraftField(
         fieldName,
@@ -136909,6 +138380,7 @@ function handleRootChange(event) {
       type === "checkbox" ? createField.checked : createField.value,
       "change",
     );
+    if (syncPostComposerInlineTextDom(fieldName)) return;
     if (
       fieldName.startsWith("teleprompter.") ||
       fieldName.startsWith("cover.") ||
@@ -137202,7 +138674,11 @@ function handleCommentSubmit(event) {
     }
     if (formKind === "candidates-filter") {
       const query = new URLSearchParams();
-      query.set("feed", normalizeCandidateDirectoryFeed(formData.get("feed")));
+      const options = candidateDirectoryOptionsFromParams(formData);
+      query.set("feed", options.feed);
+      if (options.jurisdiction !== "US")
+        query.set("jurisdiction", options.jurisdiction);
+      if (options.view === "history") query.set("view", options.view);
       ["q", "level", "district", "tags"].forEach((key) => {
         const value = normalizeString(formData.get(key));
         if (value) {
@@ -138717,6 +140193,10 @@ function attachGlobalListeners() {
     loadCurrentRoute().catch(() => {});
     scheduleRender();
   });
+  window.setInterval(
+    () => refreshCandidateDirectoryIfDue(Date.now(), { scheduled: true }),
+    5 * 60 * 1000,
+  );
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       textingWorkspacePage.exit();
@@ -138730,6 +140210,7 @@ function attachGlobalListeners() {
       return;
     }
     refreshTextingOnResume();
+    refreshCandidateDirectoryIfDue();
     refreshCoalitionCalendarOnResume().catch(() => {});
     refreshCoalitionAdministrationOnResume().catch(() => {});
     organizationDashboardPage.resume().catch(() => {});
@@ -138795,6 +140276,7 @@ async function init() {
     return;
   }
 
+  installWorkspacePublishingEntry();
   ensureMediaPreconnect();
   applySettingsDisplayPreferences();
   attachGlobalListeners();

@@ -75,6 +75,8 @@ test("optional public URLs validate independently and cannot become active marku
     "bluesky",
     "instagram",
     "tiktok",
+    "x",
+    "youtube",
   ]) {
     assert.ok(
       model.adminProfileErrors(
@@ -92,6 +94,68 @@ test("optional public URLs validate independently and cannot become active marku
     model.adminEscape('<img src=x onerror="alert(1)">'),
     "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;",
   );
+});
+
+test("public identity inherits current organization defaults and keeps explicit overrides and hidden links", () => {
+  const organization = model.adminProfile({
+    ...profile(),
+    socials: {
+      facebook: "https://facebook.com/cedar",
+      x: "https://x.com/cedar",
+      youtube: "https://youtube.com/@cedar",
+    },
+  });
+  assert.equal(
+    model.adminPublicProfile(organization).displayName,
+    organization.name,
+  );
+  assert.equal(
+    model.adminPublicProfile(organization).socials.youtube,
+    "https://youtube.com/@cedar",
+  );
+  organization.name = "New organization name";
+  assert.equal(
+    model.adminPublicProfile(organization).displayName,
+    "New organization name",
+  );
+  organization.publicProfile.displayName = "Public coalition";
+  organization.publicProfile.website = "";
+  organization.publicProfile.socials.facebook = "";
+  organization.publicProfile.socials.x = "https://x.com/public";
+  const effective = model.adminPublicProfile(organization);
+  assert.equal(effective.displayName, "Public coalition");
+  assert.equal(effective.website, "");
+  assert.equal(effective.socials.facebook, "");
+  assert.equal(effective.socials.x, "https://x.com/public");
+  const body = model.adminProfilePayload(organization);
+  assert.equal(body.publicProfile.displayName, "Public coalition");
+  assert.equal(body.publicProfile.website, "");
+  assert.equal(body.publicProfile.imageUrl, null);
+  assert.equal(body.publicProfile.socials.facebook, "");
+  assert.equal(body.publicProfile.socials.youtube, null);
+  organization.publicProfile = model.adminProfile().publicProfile;
+  assert.equal(
+    model.adminPublicProfile(organization).displayName,
+    organization.name,
+  );
+  assert.equal(
+    model.adminProfilePayload(organization).publicProfile.displayName,
+    null,
+  );
+});
+
+test("public identity rejects unsafe custom URLs and empty name or image overrides", () => {
+  const organization = model.adminProfile(profile());
+  organization.publicProfile = {
+    displayName: "",
+    imageUrl: "",
+    website: "javascript:alert(1)",
+    socials: { youtube: "https://user:password@example.test/" },
+  };
+  const errors = model.adminProfileErrors(organization);
+  for (const key of ["displayName", "imageUrl", "website", "socials.youtube"])
+    assert.ok(errors[`publicProfile.${key}`], key);
+  assert.throws(() => model.adminProfilePayload(organization));
 });
 
 test("PAC association requires a recorded FEC value without inventing verification", () => {

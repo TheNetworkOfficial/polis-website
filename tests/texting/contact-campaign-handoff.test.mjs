@@ -33,6 +33,7 @@ async function harness(t) {
     calls = [],
     navigation = [];
   globalThis.document = {
+    querySelectorAll: () => [],
     addEventListener: (name, fn) => listeners.set(name, fn),
     querySelector: () => null,
   };

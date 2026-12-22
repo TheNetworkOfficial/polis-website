@@ -1,0 +1,100 @@
+body {
+  margin: 0;
+  background: var(--polis-background);
+  color: var(--polis-text);
+  font-family: system-ui, sans-serif;
+}
+
+.voter-guide {
+  box-sizing: border-box;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  max-width: 45rem;
+  margin: auto;
+  padding: 1rem;
+  font-size: 0.875rem;
+  line-height: 1.36;
+  overflow-wrap: anywhere;
+}
+
+.voter-guide :is(h1, h2, h3, p) { margin: 0; }
+.voter-guide__top { display: flex; align-items: center; gap: 0.75rem; min-height: 3.75rem; margin-bottom: 0.75rem; }
+.voter-guide__top h1 { font-size: 1.1875rem; line-height: 1.14; }
+.voter-guide__top p { color: var(--polis-text-muted); }
+.voter-guide a { color: var(--polis-primary); }
+.voter-guide a.voter-guide__home { display: grid; place-items: center; flex: 0 0 2.75rem; min-height: 2.75rem; text-decoration: none; font-size: 1.25rem; color: var(--polis-text); }
+.voter-guide__content { flex: 1; display: flex; flex-direction: column; gap: 0.625rem; }
+.voter-guide__section { display: grid; gap: 0.625rem; }
+.voter-guide__hero, .voter-guide__panel {
+  border: 1px solid var(--polis-border);
+  border-radius: 0.75rem;
+  background: var(--polis-surface);
+  padding: 1rem;
+}
+
+.voter-guide__hero {
+  --guide-image-background: light-dark(#e5efff, #203858);
+  position: relative;
+  box-sizing: border-box;
+  isolation: isolate;
+  overflow: hidden;
+  min-height: 9.25rem;
+  display: grid;
+  align-content: end;
+  gap: 0.36rem;
+  border-radius: 14px;
+  border-color: light-dark(#c9dbf0, #33516e);
+  background: linear-gradient(143deg, var(--guide-image-background), light-dark(#d7eee7, #102c36));
+}
+.voter-guide__hero-image {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 64%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.78;
+  z-index: -1;
+  mask-image: linear-gradient(90deg, transparent, #000 41%);
+}
+.voter-guide__hero h2 { font-size: 1.53em; line-height: 1.05; max-width: 13ch; }
+.voter-guide__hero .voter-guide__type { font-size: 0.79em; font-weight: 650; color: var(--polis-text); margin-bottom: 0.5rem; }
+.voter-guide__hero p, .voter-guide__muted, .voter-guide__status { color: var(--polis-text-muted); }
+.voter-guide__hero p { font-size: 0.75rem; }
+.voter-guide__panel, .voter-guide__hero { min-width: 0; }
+.voter-guide__panel { padding: 0.75rem; }
+.voter-guide__panel > p.voter-guide__muted { font-size: 0.75rem; }
+.voter-guide__section h2 { font-size: 1rem; }
+.voter-guide__panel h3 { margin-bottom: 0.1875rem; font-size: 0.875rem; }
+.voter-guide__panel p:not(.voter-guide__muted) { margin-top: 0.7rem; }
+.voter-guide__panel .voter-guide__reason { padding-top: 0.55rem; }
+.voter-guide__badges { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.voter-guide__badges span { border-radius: 1rem; padding: 0.25rem 0.5rem; background: var(--polis-surface-raised); font-size: 0.6875rem; font-weight: 650; line-height: 1.18; }
+.voter-guide__warning { color: var(--polis-warning); }
+.voter-guide__action { display: grid; place-items: center; min-height: 48px; padding: 0.5rem 0.6875rem; text-align: center; text-decoration: none; border: 1px solid var(--polis-border-strong); border-radius: 11px; background: var(--polis-surface); font: inherit; font-weight: 700; color: var(--polis-primary); }
+.voter-guide__panel > button.voter-guide__action { margin-top: 0.7rem; }
+.voter-guide__footer {
+  display: grid;
+  position: sticky;
+  bottom: 0;
+  background: var(--polis-background);
+  border-top: 1px solid var(--polis-border);
+  padding: 9px 0 10px;
+  margin-top: auto;
+}
+.voter-guide__footer:empty { display: none; }
+.voter-guide__dialog {
+  box-sizing: border-box;
+  width: min(100% - 32px, 388px);
+  color: var(--polis-text);
+  background: var(--polis-background);
+  border: 1px solid var(--polis-border);
+  border-radius: 14px;
+  padding: 16px;
+}
+.voter-guide__dialog[open] { display: grid; gap: 10px; }
+.voter-guide__dialog::backdrop { background: rgb(0 0 0 / 53%); }
+.voter-guide__dialog :is(h2,p) { margin: 0; }
+.voter-guide__error:empty { display: none; }
+.voter-guide summary { font-weight: 650; min-height: 2rem; }
+.voter-guide :is(a, button, summary):focus-visible { outline: 2px solid var(--polis-primary); outline-offset: 3px; }
